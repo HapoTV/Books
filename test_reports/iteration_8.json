@@ -1,0 +1,38 @@
+{
+  "summary": "Stage-7 batch UI tested end-to-end on Hapo Electronics subsidiary as owner dumile@hapogroup.co.za. All four features work: (1) Reducing-balance depreciation toggle swaps life/rate inputs correctly; monthly preview matches formulas (R200 for 12000 cost @20%/yr, and 12000/60mo); run-depreciation posted R200 and book value dropped to R11800. (2) Asset disposal modal shows correct live gain/loss (book value at 0 proceeds, proceeds-book at >0), bank select appears only when proceeds>0, dispose-submit posted and row status became 'disposed'; toast displayed. (3) Budget vs Actual loads revenue/expense tables for the selected month, budget-input persists across reload (verified 6100 = 9999), Save Budget toast fires, and Actual columns reflect posted journals (Sales R25 000, COGS R16 877.77, Rent R8 000, Depreciation R2 366.67). Variance colour coded (green when actual>=budget for revenue, red for shortfall) per code. (4) Audit Trail lists rows with When/User/Action/Type/Reference/Detail; user column shows 'Dumile'; type filter (fixed_assets, budgets, invoices), search ('TEST_RB' -> 2 rows), and voiding INV-00013 produced a matching audit row with action=void and user=Dumile.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/entities/{id}/audit-log", "issue": "date_from / date_to query params appear not to filter results in UI: setting audit-from=2020-01-01 audit-to=2020-12-31 still returned 11 rows (all 2026 entries). Either backend ignores the date filters when sent as YYYY-MM-DD, or the frontend fill on <input type=date> did not trigger the debounced load. Worth verifying with a curl against the endpoint using ?date_from=2020-01-01&date_to=2020-12-31."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Audit Trail date range filter", "issue": "Date From/To inputs may not be wiring through to the API request (rows unchanged after setting a 2020 range).", "affected_selectors": ["[data-testid=\"audit-from\"]", "[data-testid=\"audit-to\"]"]}
+    ],
+    "design_issues": [
+      {"screen": "Fixed Asset Register", "issues": ["Header subtitle still says 'straight-line, auto-depreciated monthly' even though reducing-balance is now supported. Consider updating copy in FixedAssets.js line 40."]},
+      {"screen": "New Fixed Asset modal", "issues": ["Modal helper text still hardcodes 'Straight-line depreciation posts monthly: Dr 6700 / Cr 1590' (line 188). Should adapt for reducing-balance."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Verify audit-log date range filter with curl; if backend supports it, ensure the frontend passes ISO date strings correctly (they do, so likely a backend range predicate issue — perhaps timestamp stored as full ISO and compared string-wise, so date_to=2020-12-31 needs to be normalised to end-of-day or +1 day). Fix the filter or update UI to use date-time.",
+    "Update copy in FixedAssets header + New Asset modal to reflect both depreciation methods."
+  ],
+  "critical_code_review_comments": [
+    "Budget.js month picker default uses new Date().toISOString().slice(0,7) which will render current-real-time month, not the entity's fiscal month; fine but ensure this aligns with pod clock (Aug 2026).",
+    "FixedAssets.js DisposeModal computes gainLoss = p - asset.book_value on the frontend — matches backend convention. Good.",
+    "AuditTrail.js: date filters set with empty string are omitted from params (good), but ordering of useEffects means a fast toggle of type + search may fire two loads. Not blocking.",
+    "No React error boundaries around the new pages; any 401/500 renders a blank state. Consider a small error UI."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (frontend-only)", "frontend": "95%"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 on Hapo Electronics (subsidiary)",
+  "seed_data_creation": "Created fixed asset 'TEST_RB_Asset_Aug26' (reducing balance, 12000 @ 20%/yr) then disposed it with proceeds R15 000 (gain R3 200). Saved budget for 2026-08 with 6100 Rent = R9 999 (plus a prior 4000 Sales = R50 000 from an earlier iteration). Voided invoice INV-00013.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Stage-7 UI (RB depreciation, disposal, budget vs actual, audit trail) all verified in iteration_8. Leftover test data on Hapo Electronics: TEST_RB_Asset_Aug26 (disposed), 6100 Rent budget = 9 999 for 2026-08, INV-00013 voided. Only outstanding concern is that the Audit Trail date range filter does not appear to reduce results — worth a quick curl check of GET /entities/{id}/audit-log?date_from=&date_to= to confirm backend behaviour.",
+  "rca of the issue": "Suspected audit-log date filter RCA: the backend audit-log endpoint likely stores 'timestamp' as an ISO datetime string and compares string-wise with the date_from/date_to values. A date_to of '2020-12-31' compared string-wise against '2026-08-31T14:15:00' would only correctly exclude if the query uses $lte on the raw string — which it should — so the endpoint may in fact be ignoring the params entirely, or expecting different keys (e.g. from_date / to_date). Reproduce: curl -s $BASE/api/entities/{id}/audit-log?date_from=2020-01-01\\&date_to=2020-12-31 and compare row count to the unfiltered call."
+}

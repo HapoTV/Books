@@ -450,11 +450,7 @@ async def create_journal_entry(entity_id: str, body: JournalEntryInput, user: di
     }
     await db.journal_entries.insert_one({**doc})
     doc.pop("_id", None)
-    await db.audit_log.insert_one({
-        "id": str(uuid.uuid4()), "entity_id": entity_id, "user_id": user["id"],
-        "action": "create", "table_name": "journal_entries", "record_id": doc["id"],
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
+    await _audit(entity_id, user, "create", "journal_entries", doc["id"], doc["reference"], doc.get("narration", ""))
     return doc
 
 
@@ -486,6 +482,7 @@ async def update_journal_entry(entity_id: str, entry_id: str, body: JournalEntry
         "narration": body.narration or "", "status": body.status,
         "total_debit": money(total_debit), "total_credit": money(total_credit), "lines": lines,
     }})
+    await _audit(entity_id, user, "update", "journal_entries", entry_id, body.reference or existing.get("reference", ""), "Edited entry")
     return await db.journal_entries.find_one({"id": entry_id}, {"_id": 0})
 
 
@@ -496,6 +493,7 @@ async def void_journal_entry(entity_id: str, entry_id: str, user: dict = Depends
     if not existing:
         raise HTTPException(status_code=404, detail="Journal entry not found")
     await db.journal_entries.update_one({"id": entry_id}, {"$set": {"status": "void"}})
+    await _audit(entity_id, user, "void", "journal_entries", entry_id, existing.get("reference", ""), "Voided entry")
     return {"ok": True}
 
 
@@ -916,6 +914,7 @@ async def create_invoice(entity_id: str, body: InvoiceInput, user: dict = Depend
         inv["journal_entry_id"] = await _post_invoice_journal(entity_id, inv, user)
     await db.invoices.insert_one({**inv})
     inv.pop("_id", None)
+    await _audit(entity_id, user, "create", "invoices", inv["id"], inv["invoice_number"], f"{inv['status']} · total {inv['total']}")
     return inv
 
 
@@ -1009,6 +1008,7 @@ async def void_invoice(entity_id: str, invoice_id: str, user: dict = Depends(cur
     await db.invoices.update_one({"id": invoice_id}, {"$set": {"status": "void"}})
     if inv.get("journal_entry_id"):
         await db.journal_entries.update_one({"id": inv["journal_entry_id"]}, {"$set": {"status": "void"}})
+    await _audit(entity_id, user, "void", "invoices", invoice_id, inv["invoice_number"], "Voided invoice")
     return {"ok": True}
 
 
@@ -1393,6 +1393,7 @@ async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(curr
         bill["journal_entry_id"] = await _post_bill_journal(entity_id, bill, user)
     await db.bills.insert_one({**bill})
     bill.pop("_id", None)
+    await _audit(entity_id, user, "create", "bills", bill["id"], bill["bill_number"], f"{bill['status']} · total {bill['total']}")
     return bill
 
 
@@ -1481,6 +1482,7 @@ async def void_bill(entity_id: str, bill_id: str, user: dict = Depends(current_u
     await db.bills.update_one({"id": bill_id}, {"$set": {"status": "void"}})
     if b.get("journal_entry_id"):
         await db.journal_entries.update_one({"id": b["journal_entry_id"]}, {"$set": {"status": "void"}})
+    await _audit(entity_id, user, "void", "bills", bill_id, b["bill_number"], "Voided bill")
     return {"ok": True}
 
 
@@ -2713,10 +2715,12 @@ class FixedAssetInput(BaseModel):
     name: str
     asset_account_id: str
     cost: float
-    useful_life_months: int
+    useful_life_months: int = 0
     depreciation_start_date: str
     salvage_value: float = 0
     reference: Optional[str] = ""
+    method: str = "straight_line"  # straight_line / reducing_balance
+    annual_rate: float = 0  # % per year, used for reducing_balance
 
 
 async def _post_depreciation(entity_id, asset, period_date, amount, user_id, user_name):
@@ -2748,7 +2752,15 @@ async def _depreciate_one(entity_id, asset, user_id, user_name):
     if remaining <= 0.005:
         await db.fixed_assets.update_one({"id": asset["id"]}, {"$set": {"status": "fully_depreciated"}})
         return None
-    amt = money(min(asset["monthly_amount"], remaining))
+    if asset.get("method") == "reducing_balance":
+        book_value = money(asset["cost"] - asset["accumulated_depreciation"])
+        amt = money(book_value * (asset.get("annual_rate", 0) / 100.0) / 12.0)
+    else:
+        amt = asset["monthly_amount"]
+    amt = money(min(amt, remaining))
+    if amt <= 0.005:
+        await db.fixed_assets.update_one({"id": asset["id"]}, {"$set": {"status": "fully_depreciated"}})
+        return None
     period = asset["next_depreciation_date"]
     await _post_depreciation(entity_id, asset, period, amt, user_id, user_name)
     new_acc = money(asset["accumulated_depreciation"] + amt)
@@ -2803,17 +2815,23 @@ async def list_fixed_assets(entity_id: str, user: dict = Depends(current_user)):
 @api.post("/entities/{entity_id}/fixed-assets")
 async def create_fixed_asset(entity_id: str, body: FixedAssetInput, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "accountant")
-    if body.cost <= 0 or body.useful_life_months <= 0:
-        raise HTTPException(status_code=400, detail="Cost and useful life must be greater than zero")
+    method = body.method if body.method in ("straight_line", "reducing_balance") else "straight_line"
+    if body.cost <= 0:
+        raise HTTPException(status_code=400, detail="Cost must be greater than zero")
+    if method == "straight_line" and body.useful_life_months <= 0:
+        raise HTTPException(status_code=400, detail="Useful life (months) must be greater than zero")
+    if method == "reducing_balance" and body.annual_rate <= 0:
+        raise HTTPException(status_code=400, detail="Annual depreciation rate must be greater than zero")
     acct = await db.chart_of_accounts.find_one({"id": body.asset_account_id, "entity_id": entity_id})
     if not acct or (acct.get("account_subtype") or "") != "fixed_asset":
         raise HTTPException(status_code=400, detail="Asset account must be a fixed-asset account")
     depreciable_base = money(body.cost - body.salvage_value)
-    monthly = money(depreciable_base / body.useful_life_months)
+    monthly = money(depreciable_base / body.useful_life_months) if method == "straight_line" else 0.0
     doc = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "name": body.name,
         "asset_account_id": body.asset_account_id, "cost": money(body.cost),
         "salvage_value": money(body.salvage_value), "useful_life_months": body.useful_life_months,
+        "method": method, "annual_rate": money(body.annual_rate),
         "depreciation_start_date": body.depreciation_start_date, "reference": body.reference or "",
         "depreciable_base": depreciable_base, "monthly_amount": monthly,
         "accumulated_depreciation": 0.0, "next_depreciation_date": body.depreciation_start_date,
@@ -2822,6 +2840,7 @@ async def create_fixed_asset(entity_id: str, body: FixedAssetInput, user: dict =
     }
     await db.fixed_assets.insert_one({**doc})
     doc.pop("_id", None)
+    await _audit(entity_id, user, "create", "fixed_assets", doc["id"], body.name, f"Cost {money(body.cost)} · {method}")
     return doc
 
 
@@ -2946,6 +2965,182 @@ async def import_invoices(entity_id: str, body: InvoiceImportInput, user: dict =
         except Exception as e:
             errors.append({"invoice_number": num, "error": str(e)})
     return {"imported": imported, "errors": errors}
+
+
+# ------------------------- Audit Trail -------------------------
+async def _audit(entity_id, user, action, table_name, record_id, label="", detail=""):
+    uid = user.get("id") if isinstance(user, dict) else user
+    uname = (user.get("full_name") if isinstance(user, dict) else None) or "System"
+    await db.audit_log.insert_one({
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "user_id": uid, "user_name": uname,
+        "action": action, "table_name": table_name, "record_id": record_id,
+        "label": label, "detail": detail, "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+
+
+@api.get("/entities/{entity_id}/audit-log")
+async def list_audit_log(entity_id: str, search: Optional[str] = None, table_name: Optional[str] = None,
+                         date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"entity_id": entity_id}
+    if table_name and table_name != "all":
+        q["table_name"] = table_name
+    if date_from or date_to:
+        q["timestamp"] = {}
+        if date_from:
+            q["timestamp"]["$gte"] = date_from
+        if date_to:
+            q["timestamp"]["$lte"] = date_to + "T23:59:59.999999+00:00"
+    entries = await db.audit_log.find(q, {"_id": 0}).sort("timestamp", -1).to_list(3000)
+    # backfill missing user names from users collection
+    missing = {e.get("user_id") for e in entries if not e.get("user_name") and e.get("user_id")}
+    if missing:
+        umap = {}
+        for uid in missing:
+            udoc = None
+            try:
+                udoc = await db.users.find_one({"_id": ObjectId(uid)})
+            except Exception:
+                udoc = None
+            umap[uid] = udoc.get("full_name") if udoc else "—"
+        for e in entries:
+            if not e.get("user_name"):
+                e["user_name"] = umap.get(e.get("user_id"), "—")
+    if search:
+        s = search.lower()
+        entries = [e for e in entries if any(s in (e.get(k, "") or "").lower() for k in ("label", "action", "user_name", "table_name", "detail"))]
+    return entries[:1000]
+
+
+# ------------------------- Asset Disposal -------------------------
+class DisposeInput(BaseModel):
+    disposal_date: str
+    proceeds: float = 0
+    proceeds_account_id: Optional[str] = None
+
+
+@api.post("/entities/{entity_id}/fixed-assets/{asset_id}/dispose")
+async def dispose_asset(entity_id: str, asset_id: str, body: DisposeInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    a = await db.fixed_assets.find_one({"id": asset_id, "entity_id": entity_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if a["status"] == "disposed":
+        raise HTTPException(status_code=400, detail="Asset already disposed")
+    asset_acc = await db.chart_of_accounts.find_one({"id": a["asset_account_id"], "entity_id": entity_id})
+    acc_dep = await _account_by_code(entity_id, "1590")
+    other_income = await _account_by_code(entity_id, "4200")
+    if not asset_acc or not acc_dep or not other_income:
+        raise HTTPException(status_code=400, detail="Asset, Accumulated Depreciation (1590) or Other Income (4200) account missing")
+    proceeds = money(body.proceeds)
+    cost = money(a["cost"])
+    accumulated = money(a["accumulated_depreciation"])
+    book = money(cost - accumulated)
+    gain_loss = money(proceeds - book)
+    lines = []
+
+    def add(acc, d, c):
+        lines.append({"id": str(uuid.uuid4()), "account_id": acc["id"], "account_code": acc["code"],
+                      "account_name": acc["name"], "debit": money(d), "credit": money(c),
+                      "description": f"Disposal — {a['name']}", "contact_id": None, "tracking_category_id": None})
+
+    if accumulated > 0.005:
+        add(acc_dep, accumulated, 0)
+    if proceeds > 0.005:
+        bank = await db.chart_of_accounts.find_one({"id": body.proceeds_account_id, "entity_id": entity_id})
+        if not bank or (bank.get("account_subtype") or "") not in ("bank", "cash"):
+            raise HTTPException(status_code=400, detail="Select a valid bank/cash account for the sale proceeds")
+        add(bank, proceeds, 0)
+    add(asset_acc, 0, cost)
+    if gain_loss > 0.005:
+        add(other_income, 0, gain_loss)   # gain on disposal
+    elif gain_loss < -0.005:
+        add(other_income, -gain_loss, 0)  # loss on disposal
+    total_debit = money(sum(l["debit"] for l in lines))
+    total_credit = money(sum(l["credit"] for l in lines))
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.disposal_date,
+        "reference": await _next_number(entity_id, db.journal_entries, "DSP"),
+        "narration": f"Disposal of {a['name']}", "source_type": "disposal", "source_id": a["id"],
+        "created_by": user["id"], "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": total_debit, "total_credit": total_credit, "lines": lines,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    await db.fixed_assets.update_one({"id": asset_id}, {"$set": {
+        "status": "disposed", "disposal_date": body.disposal_date, "disposal_proceeds": proceeds,
+        "gain_loss": gain_loss, "next_depreciation_date": None}})
+    await _audit(entity_id, user, "dispose", "fixed_assets", asset_id, a["name"],
+                 f"Proceeds {proceeds} · book {book} · {'gain' if gain_loss >= 0 else 'loss'} {abs(gain_loss)}")
+    return {"ok": True, "gain_loss": gain_loss, "journal_entry_id": je["id"]}
+
+
+# ------------------------- Budgets & Variance -------------------------
+class BudgetRow(BaseModel):
+    account_id: str
+    amount: float
+
+
+class BudgetInput(BaseModel):
+    month: str
+    rows: List[BudgetRow]
+
+
+@api.get("/entities/{entity_id}/budgets")
+async def get_budgets(entity_id: str, month: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    docs = await db.budgets.find({"entity_id": entity_id, "month": month}, {"_id": 0}).to_list(2000)
+    return {d["account_id"]: d["amount"] for d in docs}
+
+
+@api.put("/entities/{entity_id}/budgets")
+async def set_budgets(entity_id: str, body: BudgetInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    for r in body.rows:
+        await db.budgets.update_one(
+            {"entity_id": entity_id, "month": body.month, "account_id": r.account_id},
+            {"$set": {"amount": money(r.amount), "entity_id": entity_id, "month": body.month, "account_id": r.account_id}},
+            upsert=True)
+    await _audit(entity_id, user, "update", "budgets", body.month, f"Budget {body.month}", f"{len(body.rows)} accounts")
+    return {"ok": True, "count": len(body.rows)}
+
+
+@api.get("/entities/{entity_id}/reports/budget-variance")
+async def budget_variance(entity_id: str, month: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    month = month or datetime.now(timezone.utc).strftime("%Y-%m")
+    y, m = map(int, month.split("-"))
+    date_from = f"{y:04d}-{m:02d}-01"
+    date_to = f"{y:04d}-{m:02d}-{calendar.monthrange(y, m)[1]:02d}"
+    accounts = await db.chart_of_accounts.find({"entity_id": entity_id, "account_type": {"$in": ["revenue", "expense"]}}, {"_id": 0}).to_list(1000)
+    acc_by_id = {a["id"]: a for a in accounts}
+    budgets = {b["account_id"]: b["amount"] for b in await db.budgets.find({"entity_id": entity_id, "month": month}).to_list(2000)}
+    entries = await db.journal_entries.find({"entity_id": entity_id, "status": "posted", "date": {"$gte": date_from, "$lte": date_to}}, {"_id": 0}).to_list(30000)
+    actual = {}
+    for e in entries:
+        for l in e["lines"]:
+            a = acc_by_id.get(l["account_id"])
+            if not a:
+                continue
+            delta = (l["credit"] - l["debit"]) if a["account_type"] == "revenue" else (l["debit"] - l["credit"])
+            actual[a["id"]] = actual.get(a["id"], 0) + delta
+    rows = []
+    tot = {"revenue_budget": 0.0, "revenue_actual": 0.0, "expense_budget": 0.0, "expense_actual": 0.0}
+    for a in accounts:
+        b = money(budgets.get(a["id"], 0))
+        act = money(actual.get(a["id"], 0))
+        if b == 0 and act == 0:
+            continue
+        rows.append({"account_id": a["id"], "code": a["code"], "name": a["name"], "account_type": a["account_type"],
+                     "budget": b, "actual": act, "variance": money(act - b),
+                     "variance_pct": round((act - b) / b * 100, 1) if b else None})
+        tot[f"{a['account_type']}_budget"] += b
+        tot[f"{a['account_type']}_actual"] += act
+    rows.sort(key=lambda r: (r["account_type"], r["code"]))
+    tot = {k: money(v) for k, v in tot.items()}
+    tot["net_budget"] = money(tot["revenue_budget"] - tot["expense_budget"])
+    tot["net_actual"] = money(tot["revenue_actual"] - tot["expense_actual"])
+    return {"month": month, "date_from": date_from, "date_to": date_to, "rows": rows, "totals": tot}
 
 
 @api.get("/")

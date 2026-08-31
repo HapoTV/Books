@@ -24,6 +24,7 @@ import {
   Percent,
   FileText,
   Cube,
+  Target,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
@@ -54,10 +55,12 @@ const NAV_SECTIONS = [
     { to: "/balance-sheet", label: "Balance Sheet", icon: Scales },
     { to: "/cash-flow", label: "Cash Flow", icon: ArrowsDownUp },
     { to: "/vat-report", label: "VAT Summary", icon: Percent },
+    { to: "/budget", label: "Budget vs Actual", icon: Target },
     { to: "/aged-receivables", label: "Aged Receivables", icon: ClockCounterClockwise },
     { to: "/aged-payables", label: "Aged Payables", icon: ClockCounterClockwise },
   ] },
   { label: "Admin", items: [
+    { to: "/audit-trail", label: "Audit Trail", icon: ClockCounterClockwise },
     { to: "/settings", label: "Company Branding", icon: ImageSquare },
     { to: "/team", label: "Team & Access", icon: UsersThree },
   ] },

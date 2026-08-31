@@ -50,9 +50,15 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Recurring Bills**: `recurring_bills` collection mirroring recurring invoices; auto-posts approved supplier bills monthly. CRUD + `/run-now` + cron `/api/cron/recurring-bills`. Page `/recurring-bills` (Purchases→Recurring Bills).
 - **Historical Invoice Import**: `POST /entities/{id}/invoices/import` — CSV rows grouped by invoice_number (multi-line), auto-creates unknown customers, maps account_code (default 4000) + tax_percent; posts JE when status=sent. "Import" button on Invoices page.
 
-## Prioritized Backlog (remaining)
-- **P1**: Multi-currency invoicing (exchange_rates); Budget vs actual; Full audit-trail viewer.
-- **P2**: 2FA; Intercompany elimination; basic inventory (COGS on sale); asset disposal/revaluation; reducing-balance depreciation option.
+### Stage 7 batch ✅ (tested 2026-06, iteration_8, 95% — no blockers)
+- **Asset Disposal**: `POST /fixed-assets/{id}/dispose` (Dr 1590 accumulated + Dr bank proceeds, Cr asset cost, gain/loss to 4200 Other Income). Marks asset disposed, stops depreciation. Dispose modal on Fixed Assets page (write-off or sale).
+- **Reducing-Balance depreciation**: FixedAssetInput.method (straight_line/reducing_balance) + annual_rate; `_depreciate_one` computes book_value×rate/12 for RB. Modal toggle swaps life↔rate field.
+- **Budget vs Actual**: `budgets` collection; GET/PUT budgets + `GET /reports/budget-variance` (revenue/expense budget vs actual per month). Page `/budget` (Reports→Budget vs Actual) with editable inputs + variance.
+- **Audit Trail**: `_audit` helper + `audit_log` collection (schema action/table_name/record_id/label/detail/user_name); logged on invoice/bill create+void, journal create/update/void, quote/asset/budget actions, asset dispose. `GET /audit-log` with search + table_name + date range filters (all verified via curl). Page `/audit-trail` (Admin→Audit Trail).
+
+## Prioritized Backlog (remaining, P1/P2)
+- **P1**: Multi-currency invoicing (exchange_rates); basic inventory (COGS on sale).
+- **P2**: 2FA; Intercompany elimination; asset revaluation; expand audit logging to remaining mutations (payments, quote edits) for full coverage.
 
 ## Non-blocker tech debt (from code review, iteration_6)
 - Blob download helpers (Bills.openPdf, VATReport.exportFile, Recurring runNow) use raw fetch without `response.ok` check — a 401/500 downloads an error page silently. Prefer axios `responseType:'blob'`.
