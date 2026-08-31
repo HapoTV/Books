@@ -1,0 +1,70 @@
+@import url('https://fonts.googleapis.com/css2?family=Chivo:wght@400;700;900&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --page: #F4F4F5;
+  --surface: #FFFFFF;
+  --surface-hover: #F8F9FA;
+  --ink: #09090B;
+  --ink-2: #52525B;
+  --ink-3: #A1A1AA;
+  --klein: #002FA7;
+  --klein-hover: #00227A;
+  --accent: #FF3333;
+  --pos: #009951;
+  --neg: #E11D48;
+  --line: #E4E4E7;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  background: var(--page);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-chivo { font-family: 'Chivo', sans-serif; }
+.font-mono-plex { font-family: 'IBM Plex Mono', monospace; }
+.tabular { font-variant-numeric: tabular-nums; }
+
+::selection { background: var(--klein); color: #fff; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #d4d4d8; border: 2px solid var(--page); }
+::-webkit-scrollbar-thumb:hover { background: #a1a1aa; }
+
+/* Focus ring — Klein blue 2px */
+.focus-klein:focus-visible,
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--klein);
+  outline-offset: 0px;
+}
+
+/* Seamless grid input for the journal editor */
+.cell-input {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-family: inherit;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.cell-input:hover { background: var(--surface-hover); }
+.cell-input:focus { border-color: var(--klein); background: #fff; outline: none; box-shadow: inset 0 0 0 1px var(--klein); }
+.cell-input.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.fade-up { animation: fadeUp .4s ease both; }

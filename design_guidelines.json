@@ -1,0 +1,102 @@
+{
+  "theme": "light",
+  "typography": {
+    "headings": {
+      "font_family": "Chivo",
+      "weights": ["400", "700", "900"],
+      "usage": "Use font-black for primary dashboard metrics and font-bold for section headers. Ensure tracking-tight for all headings above 24px."
+    },
+    "body": {
+      "font_family": "IBM Plex Sans",
+      "weights": ["400", "500", "600"],
+      "usage": "Use for all tabular data, input fields, and standard text. Tabular lining must be enabled for financial numbers."
+    },
+    "hierarchy": {
+      "h1": "text-4xl tracking-tighter font-black",
+      "h2": "text-2xl tracking-tight font-bold",
+      "h3": "text-lg font-semibold tracking-tight",
+      "metric": "text-5xl font-black tracking-tighter tabular-nums",
+      "body": "text-sm",
+      "table_header": "text-xs font-semibold uppercase tracking-[0.05em] text-muted-foreground",
+      "table_cell": "text-sm tabular-nums"
+    }
+  },
+  "colors": {
+    "archetype": "SWISS & HIGH-CONTRAST (Authority, Clarity, Truth)",
+    "background": {
+      "page": "#F4F4F5",
+      "surface": "#FFFFFF",
+      "surface_hover": "#F8F9FA"
+    },
+    "text": {
+      "primary": "#09090B",
+      "secondary": "#52525B",
+      "tertiary": "#A1A1AA"
+    },
+    "brand": {
+      "primary": "#002FA7",
+      "primary_hover": "#00227A",
+      "accent": "#FF3333"
+    },
+    "financial": {
+      "positive": "#009951",
+      "negative": "#E11D48",
+      "neutral": "#52525B"
+    },
+    "border": {
+      "default": "#E4E4E7",
+      "focus": "#002FA7"
+    }
+  },
+  "layouts": {
+    "general": "High-Density Grid for Dashboard. Generous spacing (p-8) for main content containers, tight spacing (gap-4) for data points inside containers. Direct children only in grids.",
+    "navigation": "Top navigation fixed with solid background and 1px bottom border. Left: Brand Logo. Center: Entity Switcher (Prominent custom dropdown). Right: User Profile & Quick Actions.",
+    "dashboard_grid": "grid-cols-1 md:grid-cols-4 gap-6. Summary Cards: col-span-1. Charts: col-span-3. Activity Feed: col-span-1 row-span-2.",
+    "journal_entry_form": "Full-width data grid for line items. Inputs must have zero borders until hovered or focused to feel like a seamless spreadsheet. A sticky bottom bar to show total Debits and Credits and the Out-of-Balance warning in Signal Red if they don't match."
+  },
+  "component_guidelines": {
+    "buttons": "Sharp corners (rounded-none or rounded-sm). Primary buttons use International Klein Blue with pure white text. Hover states must darken the background. Add a 1px border matching the background to ground it.",
+    "cards": "Flat solid surfaces. 1px border (#E4E4E7). NO drop shadows. The design relies on stark structural lines. p-6 padding inside cards.",
+    "inputs": "Sharp edges. 1px border. Focus state must use a 2px ring of International Klein Blue. Background pure white.",
+    "tables": "Dense. border-collapse. Subdued table headers (uppercase, tracking-wide). Rows have subtle border-b (#E4E4E7). Hover states on rows (bg-[#F8F9FA]). Numeric columns (debit/credit) MUST be right-aligned and use tabular-nums.",
+    "entity_switcher": "A large, authoritative dropdown in the header. Active entity displayed in Chivo font, bold. Dropdown items should show a tiny badge for 'Holding' vs 'Subsidiary'."
+  },
+  "visual_enhancers": {
+    "borders": "GRID BORDERS (The Technical Look). Expose the skeleton of the layout. Use subtle 1px borders everywhere instead of shadows.",
+    "micro_interactions": "Hover states on all interactive elements. Table rows highlight on hover. Inputs get sharp blue ring on focus."
+  },
+  "motion": {
+    "transitions": "Fast and precise. transition-colors duration-150 ease-in-out. Do not use 'transition-all'.",
+    "entrances": "Staggered subtle fade-up for dashboard cards using framer-motion."
+  },
+  "accessibility": {
+    "contrast": "Text must pass WCAG AA against backgrounds. Warning/error red must be dark enough against white.",
+    "focus": "All actionable items must have a clear 2px focus ring (#002FA7).",
+    "testing": "All interactive elements must have data-testid attributes."
+  },
+  "media": {
+    "icons": "Phosphor Icons (@phosphor-icons/react). Use bold or duotone weight for a precise, technical look.",
+    "image_urls": {
+      "login_background": {
+        "url": "https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODh8MHwxfHNlYXJjaHwyfHxhYnN0cmFjdCUyMHRleHR1cmUlMjBtaW5pbWFsfGVufDB8fHx8MTc4ODE2MjQwNXww&ixlib=rb-4.1.0&q=85",
+        "description": "Abstract white wavy lines, extremely minimal. Use with an opacity overlay so the login form remains highly readable.",
+        "category": "backgrounds"
+      }
+    }
+  },
+  "instructions_to_main_agent": [
+    "Install required fonts: Chivo and IBM Plex Sans from Google Fonts.",
+    "Install Phosphor Icons: yarn add @phosphor-icons/react",
+    "Install Framer Motion: yarn add framer-motion",
+    "Install Recharts for financial charts: yarn add recharts",
+    "Do not use generic Shadcn cards with shadows. Strip the shadows. Make them flat with 1px borders.",
+    "Format all currency values as ZAR (R) using Intl.NumberFormat.",
+    "For the Journal Entry grid, ensure inputs seamlessly blend into the table cells and use right-alignment for amounts.",
+    "Enforce debit == credit validation strictly in the UI. Show a prominent error state in the sticky footer if out of balance.",
+    "Apply 'data-testid' to all form inputs, buttons, and row actions.",
+    "DO NOT apply generic `transition: all` in CSS.",
+    "DO NOT center text globally in the App container.",
+    "Implement the 7 predefined entities: Hapo Electronics, Hapo Media, Hapo Payment Solutions, Hapo Technology, Hapo Cloud Solutions, Hapo Energy Solutions, Hapo Group (holding/parent)."
+  ],
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": "Avoid 'AI slop' by strictly adhering to the Swiss Brutalist/Technical layout. No gradients. No rounded corners beyond 4px. Rely on typography, grid lines, and high-contrast primary colors for hierarchy. Every interaction needs a fast, crisp micro-animation. Ensure data density and readability are prioritized over decorative elements."
+}
