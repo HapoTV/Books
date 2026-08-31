@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
-import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash } from "@phosphor-icons/react";
+import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash, Gear } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function Banking() {
@@ -10,6 +10,7 @@ export default function Banking() {
   const [glAccounts, setGlAccounts] = useState([]);
   const [selected, setSelected] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
   const load = () => {
@@ -31,9 +32,14 @@ export default function Banking() {
           <p className="text-[#52525B] text-sm mt-1">{accounts.length} accounts · {activeEntity?.name}</p>
         </div>
         {canEdit && (
-          <button onClick={() => setShowAdd(true)} data-testid="add-bank-account-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 text-white transition-colors duration-150" style={{ background: "var(--brand)" }}>
-            <Plus size={16} weight="bold" /> Add Bank Account
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowRules(true)} data-testid="feed-rules-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150">
+              <Gear size={16} weight="bold" /> Feed Rules
+            </button>
+            <button onClick={() => setShowAdd(true)} data-testid="add-bank-account-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 text-white transition-colors duration-150" style={{ background: "var(--brand)" }}>
+              <Plus size={16} weight="bold" /> Add Bank Account
+            </button>
+          </div>
         )}
       </div>
 
@@ -57,6 +63,91 @@ export default function Banking() {
       )}
 
       {showAdd && <AddBankModal glAccounts={glAccounts} entityId={activeEntityId} onClose={() => setShowAdd(false)} onDone={() => { setShowAdd(false); load(); }} />}
+      {showRules && <RulesModal entityId={activeEntityId} canEdit={canEdit} onClose={() => setShowRules(false)} />}
+    </div>
+  );
+}
+
+function RulesModal({ entityId, canEdit, onClose }) {
+  const [rules, setRules] = useState([]);
+  const [accounts, setAccounts] = useState([]);
+  const [matchText, setMatchText] = useState("");
+  const [direction, setDirection] = useState("any");
+  const [accountId, setAccountId] = useState("");
+
+  const load = () => client.get(`/entities/${entityId}/bank-rules`).then((r) => setRules(r.data));
+  useEffect(() => {
+    load();
+    client.get(`/entities/${entityId}/accounts`, { params: { include_inactive: false } }).then((r) => setAccounts(r.data));
+  }, [entityId]);
+
+  const add = async () => {
+    if (!matchText.trim() || !accountId) return toast.error("Enter a keyword and pick an account");
+    try {
+      await client.post(`/entities/${entityId}/bank-rules`, { match_text: matchText.trim(), direction, account_id: accountId });
+      toast.success("Rule added"); setMatchText(""); setAccountId(""); setDirection("any"); load();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+  };
+  const del = async (id) => {
+    try { await client.delete(`/entities/${entityId}/bank-rules/${id}`); toast.success("Rule removed"); load(); }
+    catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white border border-[#E4E4E7] w-full max-w-xl fade-up max-h-[90vh] overflow-auto" onClick={(e) => e.stopPropagation()} data-testid="feed-rules-modal">
+        <div className="px-6 py-4 border-b border-[#E4E4E7]">
+          <h3 className="font-chivo font-bold text-lg tracking-tight">Bank Feed Rules</h3>
+          <p className="text-xs text-[#52525B] mt-1">Auto-suggest a category when a bank line's description contains a keyword.</p>
+        </div>
+        <div className="p-6 space-y-4">
+          {canEdit && (
+            <div className="grid grid-cols-12 gap-2 items-end border border-[#E4E4E7] p-3 bg-[#F8F9FA]">
+              <div className="col-span-4">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">Keyword</label>
+                <input data-testid="rule-keyword-input" value={matchText} onChange={(e) => setMatchText(e.target.value)} placeholder="bank charge" className="w-full mt-1 px-2 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" />
+              </div>
+              <div className="col-span-3">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">When</label>
+                <select data-testid="rule-direction-select" value={direction} onChange={(e) => setDirection(e.target.value)} className="w-full mt-1 px-2 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein">
+                  <option value="any">Any</option>
+                  <option value="out">Money out</option>
+                  <option value="in">Money in</option>
+                </select>
+              </div>
+              <div className="col-span-4">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">Category</label>
+                <select data-testid="rule-account-select" value={accountId} onChange={(e) => setAccountId(e.target.value)} className="w-full mt-1 px-2 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein">
+                  <option value="">Account…</option>
+                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}
+                </select>
+              </div>
+              <div className="col-span-1">
+                <button onClick={add} data-testid="rule-add-button" className="w-full text-white py-2 flex items-center justify-center" style={{ background: "var(--brand)" }}><Plus size={16} weight="bold" /></button>
+              </div>
+            </div>
+          )}
+          <div className="border border-[#E4E4E7]">
+            <table className="w-full">
+              <thead><tr className="border-b border-[#E4E4E7]">{["Keyword", "When", "Category", ""].map((h, i) => <th key={i} className={`px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA] ${i === 3 ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+              <tbody>
+                {rules.length === 0 ? <tr><td colSpan={4} className="px-3 py-6 text-center text-sm text-[#A1A1AA]">No rules yet.</td></tr>
+                : rules.map((r) => (
+                  <tr key={r.id} data-testid={`rule-row-${r.id}`} className="border-b border-[#F4F4F5]">
+                    <td className="px-3 py-2 text-sm font-medium">{r.match_text}</td>
+                    <td className="px-3 py-2 text-sm capitalize">{r.direction}</td>
+                    <td className="px-3 py-2 text-sm">{r.account_code} — {r.account_name}</td>
+                    <td className="px-3 py-2 text-right">{canEdit && <button onClick={() => del(r.id)} data-testid={`rule-delete-${r.id}`} className="p-1.5 text-[#A1A1AA] hover:text-[#E11D48]"><Trash size={14} weight="bold" /></button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div className="px-6 py-4 border-t border-[#E4E4E7] flex justify-end">
+          <button onClick={onClose} className="px-4 py-2 text-sm font-medium border border-[#E4E4E7] hover:bg-[#F8F9FA]">Done</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -191,7 +282,7 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
 function ReconcilePanel({ txn, entityId, glAccounts, onClose, onDone }) {
   const [tab, setTab] = useState("match");
   const [suggestions, setSuggestions] = useState([]);
-  const [account, setAccount] = useState("");
+  const [account, setAccount] = useState(txn.suggested_account_id || "");
   const [desc, setDesc] = useState(txn.description || "");
 
   useEffect(() => {
@@ -233,6 +324,11 @@ function ReconcilePanel({ txn, entityId, glAccounts, onClose, onDone }) {
               ))}</div>
           ) : (
             <div className="space-y-4">
+              {txn.suggested_account_name && (
+                <div className="flex items-center gap-2 text-xs bg-[#EEF2FF] border border-[#C7D2FE] text-[#002FA7] px-3 py-2" data-testid="rule-suggestion-hint">
+                  <Sparkle size={14} weight="fill" /> Rule suggests <span className="font-semibold">{txn.suggested_account_name}</span>
+                </div>
+              )}
               <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Category account</label>
                 <select data-testid="categorize-account" value={account} onChange={(e) => setAccount(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein">
                   <option value="">Select account…</option>

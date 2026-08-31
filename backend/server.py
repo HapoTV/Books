@@ -7,8 +7,11 @@ load_dotenv(ROOT_DIR / ".env")
 import os
 import io
 import uuid
+import hmac
+import asyncio
+import calendar
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date, timedelta
 from typing import List, Optional
 
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Request, Response, Query, UploadFile, File, Header
@@ -42,6 +45,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("hapo")
 
 ROLE_RANK = {"viewer": 1, "bookkeeper": 2, "accountant": 3, "admin": 4, "owner": 5}
+WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
 
 
 # ---------------------------------------------------------------------------
@@ -1019,12 +1023,18 @@ async def invoice_pdf(entity_id: str, invoice_id: str, user: dict = Depends(curr
     return _invoice_pdf(entity, contact, inv)
 
 
-def _invoice_pdf(entity, contact, inv):
+def _invoice_pdf(entity, contact, inv, kind="invoice"):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
+    is_bill = kind == "bill"
+    number = inv["bill_number"] if is_bill else inv["invoice_number"]
+    doc_title = "SUPPLIER BILL" if is_bill else "TAX INVOICE"
+    party_label = "From (Supplier)" if is_bill else "Bill To"
+    number_label = "Bill #" if is_bill else "Invoice #"
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=18 * mm, bottomMargin=15 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
@@ -1039,12 +1049,12 @@ def _invoice_pdf(entity, contact, inv):
     left_cell = [logo, Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company)] if logo else Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company)
     header = Table([[
         left_cell,
-        Paragraph("TAX INVOICE", title),
+        Paragraph(doc_title, title),
     ]], colWidths=[95 * mm, 75 * mm])
     header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
 
     meta = Table([
-        [Paragraph("<b>Bill To</b>", bold), Paragraph("<b>Invoice #</b>", bold), Paragraph(inv["invoice_number"], small)],
+        [Paragraph(f"<b>{party_label}</b>", bold), Paragraph(f"<b>{number_label}</b>", bold), Paragraph(number, small)],
         [Paragraph(f"{contact.get('name','') if contact else ''}<br/>{(contact or {}).get('billing_address','') or ''}<br/>{(contact or {}).get('email','') or ''}", small),
          Paragraph("<b>Issue Date</b>", bold), Paragraph(inv["issue_date"], small)],
         ["", Paragraph("<b>Due Date</b>", bold), Paragraph(inv["due_date"], small)],
@@ -1081,7 +1091,7 @@ def _invoice_pdf(entity, contact, inv):
     doc.build(elements)
     buf.seek(0)
     return StreamingResponse(buf, media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{inv["invoice_number"]}.pdf"'})
+                             headers={"Content-Disposition": f'attachment; filename="{number}.pdf"'})
 
 
 # ------------------------- Trial Balance -------------------------
@@ -1471,6 +1481,17 @@ async def void_bill(entity_id: str, bill_id: str, user: dict = Depends(current_u
     return {"ok": True}
 
 
+@api.get("/entities/{entity_id}/bills/{bill_id}/pdf")
+async def bill_pdf(entity_id: str, bill_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    bill = await db.bills.find_one({"id": bill_id, "entity_id": entity_id}, {"_id": 0})
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    entity = await _fetch_entity(entity_id)
+    contact = await db.contacts.find_one({"id": bill["contact_id"]}, {"_id": 0})
+    return _invoice_pdf(entity, contact, bill, kind="bill")
+
+
 # ------------------------- Financial Reports -------------------------
 async def _net_by_account(entity_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None):
     accounts = await db.chart_of_accounts.find({"entity_id": entity_id}, {"_id": 0}).to_list(1000)
@@ -1852,8 +1873,18 @@ async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[
     if matched_ids:
         for je in await db.journal_entries.find({"id": {"$in": matched_ids}}, {"_id": 0}).to_list(20000):
             je_map[je["id"]] = je.get("reference")
+    rules = await db.bank_rules.find({"entity_id": entity_id}, {"_id": 0}).to_list(500)
+    r_accts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
     for t in txns:
         t["matched_reference"] = je_map.get(t.get("matched_journal_entry_id"))
+        rule = _rule_suggestion(rules, t)
+        if rule and rule["account_id"] in r_accts:
+            a = r_accts[rule["account_id"]]
+            t["suggested_account_id"] = a["id"]
+            t["suggested_account_name"] = f"{a['code']} — {a['name']}"
+        else:
+            t["suggested_account_id"] = None
+            t["suggested_account_name"] = None
     txns.sort(key=lambda t: t["date"], reverse=True)
     return txns
 
@@ -2064,6 +2095,289 @@ async def consolidated_cash_flow(entity_id: str, date_from: Optional[str] = None
         for k in totals:
             totals[k] = money(totals[k] + row[k])
     return {"subsidiaries": out, "totals": totals}
+
+
+# ------------------------- Bank Feed Rules -------------------------
+def _rule_suggestion(rules, txn):
+    desc = (txn.get("description") or "").lower()
+    if not desc:
+        return None
+    for r in rules:
+        mt = (r.get("match_text") or "").lower().strip()
+        if not mt:
+            continue
+        if mt in desc and r.get("direction", "any") in ("any", txn["direction"]):
+            return r
+    return None
+
+
+class BankRuleInput(BaseModel):
+    match_text: str
+    direction: str = "any"  # in/out/any
+    account_id: str
+
+
+@api.get("/entities/{entity_id}/bank-rules")
+async def list_bank_rules(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rules = await db.bank_rules.find({"entity_id": entity_id}, {"_id": 0}).to_list(500)
+    accts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    for r in rules:
+        a = accts.get(r["account_id"])
+        r["account_code"] = a["code"] if a else None
+        r["account_name"] = a["name"] if a else None
+    rules.sort(key=lambda r: (r.get("match_text") or "").lower())
+    return rules
+
+
+@api.post("/entities/{entity_id}/bank-rules")
+async def create_bank_rule(entity_id: str, body: BankRuleInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    if not body.match_text.strip():
+        raise HTTPException(status_code=400, detail="Rule keyword is required")
+    if body.direction not in ("any", "in", "out"):
+        raise HTTPException(status_code=400, detail="Invalid direction")
+    acct = await db.chart_of_accounts.find_one({"id": body.account_id, "entity_id": entity_id})
+    if not acct:
+        raise HTTPException(status_code=400, detail="Invalid category account")
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, "match_text": body.match_text.strip(),
+           "direction": body.direction, "account_id": body.account_id,
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.bank_rules.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/entities/{entity_id}/bank-rules/{rule_id}")
+async def delete_bank_rule(entity_id: str, rule_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.bank_rules.delete_one({"id": rule_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return {"ok": True}
+
+
+# ------------------------- Recurring Invoices -------------------------
+class RecurringLineInput(BaseModel):
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    account_id: str
+    tax_rate_id: Optional[str] = None
+
+
+class RecurringInvoiceInput(BaseModel):
+    contact_id: str
+    lines: List[RecurringLineInput]
+    frequency: str = "monthly"
+    start_date: str
+    due_days: int = 30
+    end_date: Optional[str] = None
+    reference: Optional[str] = ""
+    status: str = "active"  # active/paused
+
+
+def _add_month(iso_date: str) -> str:
+    y, m, d = map(int, iso_date.split("-"))
+    m += 1
+    if m > 12:
+        m = 1
+        y += 1
+    d = min(d, calendar.monthrange(y, m)[1])
+    return f"{y:04d}-{m:02d}-{d:02d}"
+
+
+def _plus_days_iso(iso_date: str, days: int) -> str:
+    y, m, d = map(int, iso_date.split("-"))
+    return (date(y, m, d) + timedelta(days=days)).isoformat()
+
+
+async def _generate_recurring_invoice(rec: dict, run_date: str, user_id: str, user_name: str):
+    lines = [InvoiceLineInput(**{k: l.get(k) for k in ("description", "quantity", "unit_price", "account_id", "tax_rate_id")}) for l in rec["lines"]]
+    computed, subtotal, tax_total, total = await _compute_invoice(rec["entity_id"], lines)
+    number = await _next_number(rec["entity_id"], db.invoices, "INV")
+    invoice = {
+        "id": str(uuid.uuid4()), "entity_id": rec["entity_id"], "contact_id": rec["contact_id"],
+        "invoice_number": number, "issue_date": run_date, "due_date": _plus_days_iso(run_date, rec.get("due_days", 30)),
+        "currency": "ZAR", "exchange_rate": 1.0, "reference": rec.get("reference", ""),
+        "status": "sent", "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "recurring_id": rec["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    invoice["journal_entry_id"] = await _post_invoice_journal(rec["entity_id"], invoice, {"id": user_id, "full_name": user_name})
+    await db.invoices.insert_one({**invoice})
+    invoice.pop("_id", None)
+    return invoice
+
+
+async def _run_due_recurring():
+    today = datetime.now(timezone.utc).date().isoformat()
+    recs = await db.recurring_invoices.find({"status": "active"}, {"_id": 0}).to_list(5000)
+    generated = 0
+    for rec in recs:
+        guard = 0
+        while rec["next_run_date"] <= today and (not rec.get("end_date") or rec["next_run_date"] <= rec["end_date"]) and guard < 60:
+            run_date = rec["next_run_date"]
+            try:
+                await _generate_recurring_invoice(rec, run_date, "system", "Recurring Scheduler")
+            except Exception as e:
+                logger.error("Recurring generation failed for %s: %s", rec.get("id"), e)
+                break
+            nxt = _add_month(run_date)
+            await db.recurring_invoices.update_one({"id": rec["id"]}, {"$set": {"next_run_date": nxt, "last_run_date": run_date}})
+            rec["next_run_date"] = nxt
+            generated += 1
+            guard += 1
+    logger.info("Recurring run generated %d invoices", generated)
+    return generated
+
+
+async def _recurring_with_meta(entity_id: str):
+    recs = await db.recurring_invoices.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    for r in recs:
+        r["contact_name"] = contacts.get(r["contact_id"], {}).get("name", "—")
+        r["total"] = money(sum((l.get("quantity", 1) or 0) * (l.get("unit_price", 0) or 0) for l in r["lines"]))
+    recs.sort(key=lambda r: r.get("next_run_date", ""), reverse=False)
+    return recs
+
+
+@api.get("/entities/{entity_id}/recurring-invoices")
+async def list_recurring_invoices(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _recurring_with_meta(entity_id)
+
+
+@api.post("/entities/{entity_id}/recurring-invoices")
+async def create_recurring_invoice(entity_id: str, body: RecurringInvoiceInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one line")
+    contact = await db.contacts.find_one({"id": body.contact_id, "entity_id": entity_id})
+    if not contact:
+        raise HTTPException(status_code=400, detail="Invalid customer")
+    # validate lines compute cleanly
+    await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    doc = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
+        "lines": [l.model_dump() for l in body.lines], "frequency": "monthly",
+        "start_date": body.start_date, "next_run_date": body.start_date, "due_days": body.due_days,
+        "end_date": body.end_date or None, "reference": body.reference or "",
+        "status": body.status if body.status in ("active", "paused") else "active",
+        "last_run_date": None, "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.recurring_invoices.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/entities/{entity_id}/recurring-invoices/{rec_id}")
+async def update_recurring_invoice(entity_id: str, rec_id: str, body: RecurringInvoiceInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.recurring_invoices.find_one({"id": rec_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Recurring invoice not found")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one line")
+    await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    update = {
+        "contact_id": body.contact_id, "lines": [l.model_dump() for l in body.lines],
+        "start_date": body.start_date, "due_days": body.due_days, "end_date": body.end_date or None,
+        "reference": body.reference or "", "status": body.status if body.status in ("active", "paused") else "active",
+    }
+    # keep next_run_date but never let it fall before start_date
+    if existing.get("next_run_date", body.start_date) < body.start_date:
+        update["next_run_date"] = body.start_date
+    await db.recurring_invoices.update_one({"id": rec_id}, {"$set": update})
+    return await db.recurring_invoices.find_one({"id": rec_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/recurring-invoices/{rec_id}")
+async def delete_recurring_invoice(entity_id: str, rec_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.recurring_invoices.delete_one({"id": rec_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Recurring invoice not found")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/recurring-invoices/{rec_id}/run-now")
+async def run_recurring_now(entity_id: str, rec_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    rec = await db.recurring_invoices.find_one({"id": rec_id, "entity_id": entity_id}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recurring invoice not found")
+    run_date = rec.get("next_run_date") or datetime.now(timezone.utc).date().isoformat()
+    inv = await _generate_recurring_invoice(rec, run_date, user["id"], user.get("full_name"))
+    await db.recurring_invoices.update_one({"id": rec_id}, {"$set": {"next_run_date": _add_month(run_date), "last_run_date": run_date}})
+    return {"ok": True, "invoice_number": inv["invoice_number"], "invoice_id": inv["id"]}
+
+
+@api.post("/cron/recurring-invoices")
+async def cron_recurring_invoices(authorization: Optional[str] = Header(None)):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    asyncio.create_task(_run_due_recurring())
+    return {"ok": True, "queued": True}
+
+
+# ------------------------- VAT Summary Report -------------------------
+async def _vat_summary(entity_id: str, month: str):
+    y, m = map(int, month.split("-"))
+    date_from = f"{y:04d}-{m:02d}-01"
+    date_to = f"{y:04d}-{m:02d}-{calendar.monthrange(y, m)[1]:02d}"
+    accounts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    out_acc = await _account_by_code(entity_id, "2100")
+    in_acc = await _account_by_code(entity_id, "1400")
+    q = {"entity_id": entity_id, "status": "posted", "date": {"$gte": date_from, "$lte": date_to}}
+    entries = await db.journal_entries.find(q, {"_id": 0}).to_list(30000)
+    output_vat = input_vat = sales_ex = purchases_ex = 0.0
+    for e in entries:
+        for l in e["lines"]:
+            if out_acc and l["account_id"] == out_acc["id"]:
+                output_vat += l["credit"] - l["debit"]
+            if in_acc and l["account_id"] == in_acc["id"]:
+                input_vat += l["debit"] - l["credit"]
+            a = accounts.get(l["account_id"])
+            if a and a["account_type"] == "revenue":
+                sales_ex += l["credit"] - l["debit"]
+            elif a and a["account_type"] == "expense":
+                purchases_ex += l["debit"] - l["credit"]
+    output_vat, input_vat = money(output_vat), money(input_vat)
+    return {
+        "month": month, "date_from": date_from, "date_to": date_to,
+        "output_vat": output_vat, "input_vat": input_vat, "net_vat": money(output_vat - input_vat),
+        "sales_ex_vat": money(sales_ex), "purchases_ex_vat": money(purchases_ex),
+    }
+
+
+@api.get("/entities/{entity_id}/reports/vat-summary")
+async def vat_summary(entity_id: str, month: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    month = month or datetime.now(timezone.utc).strftime("%Y-%m")
+    return await _vat_summary(entity_id, month)
+
+
+@api.get("/entities/{entity_id}/reports/vat-summary/export")
+async def vat_summary_export(entity_id: str, format: str = Query("pdf"), month: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    month = month or datetime.now(timezone.utc).strftime("%Y-%m")
+    entity = await _fetch_entity(entity_id)
+    d = await _vat_summary(entity_id, month)
+    rows = [
+        ["Output VAT (on sales)", f"{d['output_vat']:,.2f}"],
+        ["Input VAT (on purchases)", f"{d['input_vat']:,.2f}"],
+        ["Net VAT payable / (refundable)", f"{d['net_vat']:,.2f}"],
+        ["", ""],
+        ["Sales excl. VAT", f"{d['sales_ex_vat']:,.2f}"],
+        ["Purchases excl. VAT", f"{d['purchases_ex_vat']:,.2f}"],
+    ]
+    sub = f"{entity['name']} · VAT period {d['date_from']} to {d['date_to']}"
+    if format == "excel":
+        return _excel_response(f"vat_summary_{entity['name']}_{month}", ["Line", "Amount (R)"], rows)
+    return _pdf_response("VAT Summary", sub, ["Line", "Amount (R)"], rows, filename=f"vat_summary_{entity['name']}_{month}", entity=entity)
 
 
 @api.get("/")

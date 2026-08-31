@@ -20,6 +20,8 @@ import {
   Bank,
   ImageSquare,
   ArrowsDownUp,
+  ArrowsClockwise,
+  Percent,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
@@ -27,6 +29,7 @@ const NAV_SECTIONS = [
   { label: "Sales", items: [
     { to: "/contacts", label: "Contacts", icon: AddressBook },
     { to: "/invoices", label: "Invoices", icon: Receipt },
+    { to: "/recurring-invoices", label: "Recurring", icon: ArrowsClockwise },
   ] },
   { label: "Purchases", items: [
     { to: "/bills", label: "Bills", icon: ReceiptX },
@@ -43,6 +46,7 @@ const NAV_SECTIONS = [
     { to: "/profit-loss", label: "Profit & Loss", icon: TrendUp },
     { to: "/balance-sheet", label: "Balance Sheet", icon: Scales },
     { to: "/cash-flow", label: "Cash Flow", icon: ArrowsDownUp },
+    { to: "/vat-report", label: "VAT Summary", icon: Percent },
     { to: "/aged-receivables", label: "Aged Receivables", icon: ClockCounterClockwise },
     { to: "/aged-payables", label: "Aged Payables", icon: ClockCounterClockwise },
   ] },

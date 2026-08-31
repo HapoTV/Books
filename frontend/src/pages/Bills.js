@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { zar, formatApiErrorDetail } from "../api";
+import client, { API, zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
-import { Plus, CheckCircle, Money, XCircle, FunnelSimple } from "@phosphor-icons/react";
+import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const STATUS = ["all", "draft", "awaiting", "partial", "paid", "void"];
@@ -39,6 +39,11 @@ export default function Bills() {
     if (!window.confirm(`Void ${b.bill_number}?`)) return;
     try { await client.post(`/entities/${activeEntityId}/bills/${b.id}/void`); toast.success("Bill voided"); load(); }
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+  };
+  const openPdf = (b) => {
+    const token = localStorage.getItem("hapo_token");
+    fetch(`${API}/entities/${activeEntityId}/bills/${b.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
+      .then((r) => r.blob()).then((blob) => window.open(URL.createObjectURL(blob), "_blank"));
   };
 
   return (
@@ -90,6 +95,7 @@ export default function Bills() {
                   <td className="px-4 py-2.5 text-sm text-right tabular">{zar(balance)}</td>
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+                      <button onClick={() => openPdf(b)} data-testid={`bill-pdf-${b.bill_number}`} className="p-1.5 hover:bg-[#E4E4E7]" title="PDF"><FilePdf size={15} weight="bold" /></button>
                       {canEdit && b.status === "draft" && (
                         <>
                           <Link to={`/bills/${b.id}`} data-testid={`edit-bill-${b.bill_number}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#002FA7] text-xs font-semibold">Edit</Link>
