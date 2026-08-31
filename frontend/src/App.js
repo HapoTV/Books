@@ -11,6 +11,10 @@ import Contacts from "@/pages/Contacts";
 import Invoices from "@/pages/Invoices";
 import InvoiceEditor from "@/pages/InvoiceEditor";
 import RecurringInvoices from "@/pages/RecurringInvoices";
+import RecurringBills from "@/pages/RecurringBills";
+import Quotes from "@/pages/Quotes";
+import QuoteEditor from "@/pages/QuoteEditor";
+import FixedAssets from "@/pages/FixedAssets";
 import TrialBalance from "@/pages/TrialBalance";
 import Team from "@/pages/Team";
 import Bills from "@/pages/Bills";
@@ -64,6 +68,11 @@ function App() {
             <Route path="/invoices/new" element={<Protected><InvoiceEditor /></Protected>} />
             <Route path="/invoices/:id" element={<Protected><InvoiceEditor /></Protected>} />
             <Route path="/recurring-invoices" element={<Protected><RecurringInvoices /></Protected>} />
+            <Route path="/recurring-bills" element={<Protected><RecurringBills /></Protected>} />
+            <Route path="/quotes" element={<Protected><Quotes /></Protected>} />
+            <Route path="/quotes/new" element={<Protected><QuoteEditor /></Protected>} />
+            <Route path="/quotes/:id" element={<Protected><QuoteEditor /></Protected>} />
+            <Route path="/fixed-assets" element={<Protected><FixedAssets /></Protected>} />
             <Route path="/trial-balance" element={<Protected><TrialBalance /></Protected>} />
             <Route path="/profit-loss" element={<Protected><ProfitLoss /></Protected>} />
             <Route path="/balance-sheet" element={<Protected><BalanceSheet /></Protected>} />

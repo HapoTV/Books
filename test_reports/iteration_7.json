@@ -1,0 +1,26 @@
+{
+  "summary": "Stage-6 frontend-only test on Hapo Electronics subsidiary. All 5 features wired and functional: Quotes (create draft QUO-00002 → send → accept → convert to draft invoice, editor opened, INV-00014 draft appears in /invoices list); VAT201 (title, month picker, all 6 fields for 2026-08 exactly match expectations: standard R10 000, zero R5 000, output R1 500, purchases R10 000, input R300, net R1 200); Fixed Assets (modal opens, only fixed_asset accounts 1500/1510/1590 listed, monthly preview live R1 000 for 12000/12/0, save & run-depreciation both work, delete confirmed); Recurring Bills (modal, supplier + expense-line, schedule, run-now generates bill, resulting bill appears as awaiting on /bills, toggle pause/resume, delete); Historical Invoice Import (hidden file input state=attached, uploaded multi-line CSV, toast 'Imported 2 invoice(s)', HIST-PW01 grouped 2 lines into R230, HIST-PW02 single line R86.25).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Invoices list after import", "issues": ["Imported invoices with status=sent but past due dates render badge 'OVERDUE'. This is correct behavior (computed from due_date) but note the test request expected literal 'sent' — status is stored as sent, only display is overdue."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Quotes.js openPdf uses fetch + blob then window.open — this is fine, no bug. My playwright test was wrong to expect a download event.",
+    "VAT PDF/Excel export uses same fetch+blob pattern; both filenames use hardcoded 'vat201' — could include month/entity in filename for clarity.",
+    "RecurringBills PUT toggle sends the entire lines array back — works but tightly couples list payload shape; ok for MVP.",
+    "No file-size or MIME validation on invoice CSV import in the frontend before upload — backend should validate (out of scope for this frontend-only test)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (skipped)", "frontend": "100%"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 (owner)",
+  "seed_data_creation": "Created QUO-00002 (accepted, converted to INV-00014 draft), one TEST_Playwright Laptop fixed asset (then deleted), one recurring bill (ran once → generated a BILL, then deleted), 2 imported historical invoices HIST-PW01/HIST-PW02.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All Stage-6 flows verified on subsidiary Hapo Electronics via public URL. Note pod clock is Aug 2026 so imported CSV invoices with 2026-07 dates render as OVERDUE (expected). Quote PDF opens via blob URL (not real download); use response listener instead of expect_download if retesting."
+}

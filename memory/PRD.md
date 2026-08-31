@@ -41,11 +41,18 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Landing logo**: hapo logo (`frontend/public/hapo-logo.webp`) on Login page.
 
 ### `.emergent/crons.yml`
-- `recurring-invoices`: daily `0 6 * * *` → `/api/cron/recurring-invoices`.
+- `recurring-invoices`, `recurring-bills`, `asset-depreciation` — each daily `0 6 * * *`.
+
+### Stage 6 batch ✅ (tested 2026-06, iteration_7, 100%)
+- **Quotes**: `quotes` collection; CRUD + `/send` `/accept` `/decline` `/convert` `/pdf`. Lifecycle draft→sent→accepted/declined→invoiced. Convert creates a DRAFT invoice (no posting until approved). Branded PDF via `_invoice_pdf(kind="quote")`. Pages `/quotes`, `/quotes/new`, `/quotes/:id` (Sales→Quotes).
+- **VAT201 Return**: `reports/vat-summary` rewritten to SARS boxes (1 standard-rated, 2 zero-rated, 4 output VAT, 14 purchases, 15 input VAT, 20 net). Document-based (invoices & bills in period). Page `/vat-report` (Reports→VAT Summary), monthly picker, PDF/Excel.
+- **Fixed Assets**: `fixed_assets` collection; straight-line monthly depreciation (Dr 6700 / Cr 1590). CRUD + `/run-depreciation` + cron `/api/cron/asset-depreciation`. Auto-stops when fully depreciated. Page `/fixed-assets` (Assets→Fixed Assets).
+- **Recurring Bills**: `recurring_bills` collection mirroring recurring invoices; auto-posts approved supplier bills monthly. CRUD + `/run-now` + cron `/api/cron/recurring-bills`. Page `/recurring-bills` (Purchases→Recurring Bills).
+- **Historical Invoice Import**: `POST /entities/{id}/invoices/import` — CSV rows grouped by invoice_number (multi-line), auto-creates unknown customers, maps account_code (default 4000) + tax_percent; posts JE when status=sent. "Import" button on Invoices page.
 
 ## Prioritized Backlog (remaining)
-- **P1**: Quotes → convert to invoice; Fixed asset register w/ depreciation; Basic inventory (COGS on sale).
-- **P2**: Multi-currency invoicing (exchange_rates); Budget vs actual; Full audit-trail viewer; 2FA; Intercompany elimination; recurring **bills**; frequency options beyond monthly.
+- **P1**: Multi-currency invoicing (exchange_rates); Budget vs actual; Full audit-trail viewer.
+- **P2**: 2FA; Intercompany elimination; basic inventory (COGS on sale); asset disposal/revaluation; reducing-balance depreciation option.
 
 ## Non-blocker tech debt (from code review, iteration_6)
 - Blob download helpers (Bills.openPdf, VATReport.exportFile, Recurring runNow) use raw fetch without `response.ok` check — a 401/500 downloads an error page silently. Prefer axios `responseType:'blob'`.

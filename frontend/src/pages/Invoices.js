@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { API, zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
-import { Plus, FilePdf, PaperPlaneTilt, Money, XCircle, FunnelSimple } from "@phosphor-icons/react";
+import { Plus, FilePdf, PaperPlaneTilt, Money, XCircle, FunnelSimple, UploadSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const STATUS = ["all", "draft", "sent", "partial", "paid", "void"];
@@ -16,6 +16,8 @@ export default function Invoices() {
   const [banks, setBanks] = useState([]);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
+  const canImport = activeEntity && ["owner", "admin", "accountant"].includes(activeEntity.role);
+  const fileRef = React.useRef(null);
 
   const load = () => {
     if (!activeEntityId) return;
@@ -47,6 +49,35 @@ export default function Invoices() {
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
   };
 
+  const onImport = async (e) => {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    const rawLines = text.split(/\r?\n/).filter((l) => l.trim());
+    if (rawLines.length < 2) return toast.error("CSV needs a header row plus at least one invoice row");
+    const headers = rawLines[0].split(",").map((h) => h.trim().toLowerCase().replace(/^"|"$/g, ""));
+    const idx = (name) => headers.indexOf(name);
+    const need = ["invoice_number", "customer", "issue_date"];
+    for (const n of need) if (idx(n) === -1) return toast.error(`Missing column: ${n}`);
+    const rows = rawLines.slice(1).map((line) => {
+      const c = line.split(",").map((x) => x.trim().replace(/^"|"$/g, ""));
+      const g = (name) => (idx(name) >= 0 ? c[idx(name)] : "");
+      return {
+        invoice_number: g("invoice_number"), customer: g("customer"), issue_date: g("issue_date"),
+        due_date: g("due_date") || "", description: g("description") || "",
+        quantity: parseFloat(g("quantity")) || 1, unit_price: parseFloat((g("unit_price") || "0").replace(/[^0-9.-]/g, "")) || 0,
+        account_code: g("account_code") || "", tax_percent: parseFloat(g("tax_percent")) || 0, status: (g("status") || "sent").toLowerCase(),
+      };
+    }).filter((r) => r.invoice_number && r.customer && r.issue_date);
+    if (rows.length === 0) return toast.error("No valid rows found");
+    try {
+      const { data } = await client.post(`/entities/${activeEntityId}/invoices/import`, { rows });
+      if (data.imported > 0) toast.success(`Imported ${data.imported} invoice(s)`);
+      if (data.errors?.length) toast.error(`${data.errors.length} skipped: ${data.errors.slice(0, 3).map((x) => `${x.invoice_number} (${x.error})`).join("; ")}`);
+      load();
+    } catch (err) { toast.error(formatApiErrorDetail(err.response?.data?.detail)); }
+  };
+
   return (
     <div className="p-8">
       <div className="flex items-end justify-between mb-6 flex-wrap gap-4">
@@ -56,9 +87,19 @@ export default function Invoices() {
           <p className="text-[#52525B] text-sm mt-1">{invoices.length} invoices · {activeEntity?.name}</p>
         </div>
         {canEdit && (
-          <Link to="/invoices/new" data-testid="new-invoice-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
-            <Plus size={16} weight="bold" /> New Invoice
-          </Link>
+          <div className="flex items-center gap-2">
+            {canImport && (
+              <>
+                <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={onImport} data-testid="invoice-import-input" />
+                <button onClick={() => fileRef.current?.click()} data-testid="import-invoices-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150">
+                  <UploadSimple size={16} weight="bold" /> Import
+                </button>
+              </>
+            )}
+            <Link to="/invoices/new" data-testid="new-invoice-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
+              <Plus size={16} weight="bold" /> New Invoice
+            </Link>
+          </div>
         )}
       </div>
 

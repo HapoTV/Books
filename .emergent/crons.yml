@@ -6,3 +6,17 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+  - name: recurring-bills
+    description: "Generates and posts due recurring supplier bills every morning"
+    cron: "0 6 * * *"
+    endpoint: "{{BASE_URL}}/api/cron/recurring-bills"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true
+  - name: asset-depreciation
+    description: "Posts monthly straight-line depreciation for due fixed assets"
+    cron: "0 6 * * *"
+    endpoint: "{{BASE_URL}}/api/cron/asset-depreciation"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true

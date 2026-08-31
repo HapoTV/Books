@@ -1031,10 +1031,13 @@ def _invoice_pdf(entity, contact, inv, kind="invoice"):
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
     is_bill = kind == "bill"
-    number = inv["bill_number"] if is_bill else inv["invoice_number"]
-    doc_title = "SUPPLIER BILL" if is_bill else "TAX INVOICE"
-    party_label = "From (Supplier)" if is_bill else "Bill To"
-    number_label = "Bill #" if is_bill else "Invoice #"
+    is_quote = kind == "quote"
+    if is_bill:
+        number = inv["bill_number"]; doc_title = "SUPPLIER BILL"; party_label = "From (Supplier)"; number_label = "Bill #"; due_label = "Due Date"
+    elif is_quote:
+        number = inv["quote_number"]; doc_title = "QUOTATION"; party_label = "Quote For"; number_label = "Quote #"; due_label = "Valid Until"
+    else:
+        number = inv["invoice_number"]; doc_title = "TAX INVOICE"; party_label = "Bill To"; number_label = "Invoice #"; due_label = "Due Date"
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=18 * mm, bottomMargin=15 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
@@ -1057,7 +1060,7 @@ def _invoice_pdf(entity, contact, inv, kind="invoice"):
         [Paragraph(f"<b>{party_label}</b>", bold), Paragraph(f"<b>{number_label}</b>", bold), Paragraph(number, small)],
         [Paragraph(f"{contact.get('name','') if contact else ''}<br/>{(contact or {}).get('billing_address','') or ''}<br/>{(contact or {}).get('email','') or ''}", small),
          Paragraph("<b>Issue Date</b>", bold), Paragraph(inv["issue_date"], small)],
-        ["", Paragraph("<b>Due Date</b>", bold), Paragraph(inv["due_date"], small)],
+        ["", Paragraph(f"<b>{due_label}</b>", bold), Paragraph(inv["due_date"], small)],
     ], colWidths=[95 * mm, 35 * mm, 40 * mm])
     meta.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 3)]))
 
@@ -2323,33 +2326,42 @@ async def cron_recurring_invoices(authorization: Optional[str] = Header(None)):
     return {"ok": True, "queued": True}
 
 
-# ------------------------- VAT Summary Report -------------------------
+# ------------------------- VAT201 Summary Report -------------------------
 async def _vat_summary(entity_id: str, month: str):
     y, m = map(int, month.split("-"))
     date_from = f"{y:04d}-{m:02d}-01"
     date_to = f"{y:04d}-{m:02d}-{calendar.monthrange(y, m)[1]:02d}"
-    accounts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
-    out_acc = await _account_by_code(entity_id, "2100")
-    in_acc = await _account_by_code(entity_id, "1400")
-    q = {"entity_id": entity_id, "status": "posted", "date": {"$gte": date_from, "$lte": date_to}}
-    entries = await db.journal_entries.find(q, {"_id": 0}).to_list(30000)
-    output_vat = input_vat = sales_ex = purchases_ex = 0.0
-    for e in entries:
-        for l in e["lines"]:
-            if out_acc and l["account_id"] == out_acc["id"]:
-                output_vat += l["credit"] - l["debit"]
-            if in_acc and l["account_id"] == in_acc["id"]:
-                input_vat += l["debit"] - l["credit"]
-            a = accounts.get(l["account_id"])
-            if a and a["account_type"] == "revenue":
-                sales_ex += l["credit"] - l["debit"]
-            elif a and a["account_type"] == "expense":
-                purchases_ex += l["debit"] - l["credit"]
-    output_vat, input_vat = money(output_vat), money(input_vat)
+    # Output side: sales invoices issued in the period (exclude drafts & voids)
+    invs = await db.invoices.find(
+        {"entity_id": entity_id, "issue_date": {"$gte": date_from, "$lte": date_to},
+         "status": {"$nin": ["draft", "void"]}}, {"_id": 0}).to_list(20000)
+    std_supplies = zero_supplies = output_vat = 0.0
+    for inv in invs:
+        for l in inv["lines"]:
+            if (l.get("tax_rate_percent") or 0) > 0:
+                std_supplies += l["net"]
+                output_vat += l.get("tax_amount", 0)
+            else:
+                zero_supplies += l["net"]
+    # Input side: supplier bills dated in the period (exclude drafts & voids)
+    bills = await db.bills.find(
+        {"entity_id": entity_id, "issue_date": {"$gte": date_from, "$lte": date_to},
+         "status": {"$nin": ["draft", "void"]}}, {"_id": 0}).to_list(20000)
+    input_vat = purchases_ex = 0.0
+    for b in bills:
+        input_vat += b.get("tax_total", 0)
+        purchases_ex += b.get("subtotal", 0)
+    std_supplies, zero_supplies, output_vat = money(std_supplies), money(zero_supplies), money(output_vat)
+    input_vat, purchases_ex = money(input_vat), money(purchases_ex)
+    total_supplies = money(std_supplies + zero_supplies)
     return {
         "month": month, "date_from": date_from, "date_to": date_to,
-        "output_vat": output_vat, "input_vat": input_vat, "net_vat": money(output_vat - input_vat),
-        "sales_ex_vat": money(sales_ex), "purchases_ex_vat": money(purchases_ex),
+        "standard_rated_supplies": std_supplies, "zero_rated_supplies": zero_supplies,
+        "total_supplies": total_supplies, "output_vat": output_vat,
+        "input_vat": input_vat, "purchases_ex_vat": purchases_ex,
+        "net_vat": money(output_vat - input_vat),
+        # backward-compatible keys
+        "sales_ex_vat": total_supplies,
     }
 
 
@@ -2367,17 +2379,573 @@ async def vat_summary_export(entity_id: str, format: str = Query("pdf"), month: 
     entity = await _fetch_entity(entity_id)
     d = await _vat_summary(entity_id, month)
     rows = [
-        ["Output VAT (on sales)", f"{d['output_vat']:,.2f}"],
-        ["Input VAT (on purchases)", f"{d['input_vat']:,.2f}"],
-        ["Net VAT payable / (refundable)", f"{d['net_vat']:,.2f}"],
+        ["OUTPUT TAX", ""],
+        ["1  Standard-rated supplies (excl. VAT)", f"{d['standard_rated_supplies']:,.2f}"],
+        ["2  Zero-rated supplies", f"{d['zero_rated_supplies']:,.2f}"],
+        ["4  Output VAT (15%)", f"{d['output_vat']:,.2f}"],
         ["", ""],
-        ["Sales excl. VAT", f"{d['sales_ex_vat']:,.2f}"],
-        ["Purchases excl. VAT", f"{d['purchases_ex_vat']:,.2f}"],
+        ["INPUT TAX", ""],
+        ["14 Purchases (excl. VAT)", f"{d['purchases_ex_vat']:,.2f}"],
+        ["15 Input VAT", f"{d['input_vat']:,.2f}"],
+        ["", ""],
+        ["20 NET VAT payable / (refundable)", f"{d['net_vat']:,.2f}"],
     ]
-    sub = f"{entity['name']} · VAT period {d['date_from']} to {d['date_to']}"
+    sub = f"{entity['name']} · VAT201 · period {d['date_from']} to {d['date_to']}"
     if format == "excel":
-        return _excel_response(f"vat_summary_{entity['name']}_{month}", ["Line", "Amount (R)"], rows)
-    return _pdf_response("VAT Summary", sub, ["Line", "Amount (R)"], rows, filename=f"vat_summary_{entity['name']}_{month}", entity=entity)
+        return _excel_response(f"vat201_{entity['name']}_{month}", ["VAT201 Field", "Amount (R)"], rows)
+    return _pdf_response("VAT201 Return", sub, ["VAT201 Field", "Amount (R)"], rows, filename=f"vat201_{entity['name']}_{month}", entity=entity)
+
+
+# ------------------------- Recurring Bills -------------------------
+class RecurringBillLineInput(BaseModel):
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    account_id: str
+    tax_rate_id: Optional[str] = None
+
+
+class RecurringBillInput(BaseModel):
+    contact_id: str
+    lines: List[RecurringBillLineInput]
+    frequency: str = "monthly"
+    start_date: str
+    due_days: int = 30
+    end_date: Optional[str] = None
+    reference: Optional[str] = ""
+    status: str = "active"
+
+
+async def _generate_recurring_bill(rec: dict, run_date: str, user_id: str, user_name: str):
+    lines = [BillLineInput(**{k: l.get(k) for k in ("description", "quantity", "unit_price", "account_id", "tax_rate_id")}) for l in rec["lines"]]
+    computed, subtotal, tax_total, total = await _compute_bill(rec["entity_id"], lines)
+    number = await _next_number(rec["entity_id"], db.bills, "BILL")
+    bill = {
+        "id": str(uuid.uuid4()), "entity_id": rec["entity_id"], "contact_id": rec["contact_id"],
+        "bill_number": number, "issue_date": run_date, "due_date": _plus_days_iso(run_date, rec.get("due_days", 30)),
+        "currency": "ZAR", "exchange_rate": 1.0, "reference": rec.get("reference", ""),
+        "status": "awaiting", "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "recurring_id": rec["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    bill["journal_entry_id"] = await _post_bill_journal(rec["entity_id"], bill, {"id": user_id, "full_name": user_name})
+    await db.bills.insert_one({**bill})
+    bill.pop("_id", None)
+    return bill
+
+
+async def _run_due_recurring_bills():
+    today = datetime.now(timezone.utc).date().isoformat()
+    recs = await db.recurring_bills.find({"status": "active"}, {"_id": 0}).to_list(5000)
+    generated = 0
+    for rec in recs:
+        guard = 0
+        while rec["next_run_date"] <= today and (not rec.get("end_date") or rec["next_run_date"] <= rec["end_date"]) and guard < 60:
+            run_date = rec["next_run_date"]
+            try:
+                await _generate_recurring_bill(rec, run_date, "system", "Recurring Scheduler")
+            except Exception as e:
+                logger.error("Recurring bill generation failed for %s: %s", rec.get("id"), e)
+                break
+            nxt = _add_month(run_date)
+            await db.recurring_bills.update_one({"id": rec["id"]}, {"$set": {"next_run_date": nxt, "last_run_date": run_date}})
+            rec["next_run_date"] = nxt
+            generated += 1
+            guard += 1
+    logger.info("Recurring bills run generated %d bills", generated)
+    return generated
+
+
+async def _recurring_bills_with_meta(entity_id: str):
+    recs = await db.recurring_bills.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    for r in recs:
+        r["contact_name"] = contacts.get(r["contact_id"], {}).get("name", "—")
+        r["total"] = money(sum((l.get("quantity", 1) or 0) * (l.get("unit_price", 0) or 0) for l in r["lines"]))
+    recs.sort(key=lambda r: r.get("next_run_date", ""))
+    return recs
+
+
+@api.get("/entities/{entity_id}/recurring-bills")
+async def list_recurring_bills(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _recurring_bills_with_meta(entity_id)
+
+
+@api.post("/entities/{entity_id}/recurring-bills")
+async def create_recurring_bill(entity_id: str, body: RecurringBillInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one line")
+    contact = await db.contacts.find_one({"id": body.contact_id, "entity_id": entity_id})
+    if not contact:
+        raise HTTPException(status_code=400, detail="Invalid supplier")
+    await _compute_bill(entity_id, [BillLineInput(**l.model_dump()) for l in body.lines])
+    doc = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
+        "lines": [l.model_dump() for l in body.lines], "frequency": "monthly",
+        "start_date": body.start_date, "next_run_date": body.start_date, "due_days": body.due_days,
+        "end_date": body.end_date or None, "reference": body.reference or "",
+        "status": body.status if body.status in ("active", "paused") else "active",
+        "last_run_date": None, "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.recurring_bills.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/entities/{entity_id}/recurring-bills/{rec_id}")
+async def update_recurring_bill(entity_id: str, rec_id: str, body: RecurringBillInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.recurring_bills.find_one({"id": rec_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Recurring bill not found")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one line")
+    await _compute_bill(entity_id, [BillLineInput(**l.model_dump()) for l in body.lines])
+    update = {
+        "contact_id": body.contact_id, "lines": [l.model_dump() for l in body.lines],
+        "start_date": body.start_date, "due_days": body.due_days, "end_date": body.end_date or None,
+        "reference": body.reference or "", "status": body.status if body.status in ("active", "paused") else "active",
+    }
+    if existing.get("next_run_date", body.start_date) < body.start_date:
+        update["next_run_date"] = body.start_date
+    await db.recurring_bills.update_one({"id": rec_id}, {"$set": update})
+    return await db.recurring_bills.find_one({"id": rec_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/recurring-bills/{rec_id}")
+async def delete_recurring_bill(entity_id: str, rec_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.recurring_bills.delete_one({"id": rec_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Recurring bill not found")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/recurring-bills/{rec_id}/run-now")
+async def run_recurring_bill_now(entity_id: str, rec_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    rec = await db.recurring_bills.find_one({"id": rec_id, "entity_id": entity_id}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recurring bill not found")
+    run_date = rec.get("next_run_date") or datetime.now(timezone.utc).date().isoformat()
+    bill = await _generate_recurring_bill(rec, run_date, user["id"], user.get("full_name"))
+    await db.recurring_bills.update_one({"id": rec_id}, {"$set": {"next_run_date": _add_month(run_date), "last_run_date": run_date}})
+    return {"ok": True, "bill_number": bill["bill_number"], "bill_id": bill["id"]}
+
+
+@api.post("/cron/recurring-bills")
+async def cron_recurring_bills(authorization: Optional[str] = Header(None)):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    asyncio.create_task(_run_due_recurring_bills())
+    return {"ok": True, "queued": True}
+
+
+# ------------------------- Quotes -------------------------
+class QuoteLineInput(BaseModel):
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    account_id: str
+    tax_rate_id: Optional[str] = None
+
+
+class QuoteInput(BaseModel):
+    contact_id: str
+    quote_number: Optional[str] = ""
+    issue_date: str
+    expiry_date: str
+    reference: Optional[str] = ""
+    status: str = "draft"  # draft/sent
+    lines: List[QuoteLineInput]
+
+
+@api.get("/entities/{entity_id}/quotes")
+async def list_quotes(entity_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"entity_id": entity_id}
+    if status and status != "all":
+        q["status"] = status
+    quotes = await db.quotes.find(q, {"_id": 0}).to_list(3000)
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    today = datetime.now(timezone.utc).date().isoformat()
+    for qt in quotes:
+        qt["contact_name"] = contacts.get(qt["contact_id"], {}).get("name", "—")
+        qt["status_display"] = "expired" if (qt["status"] == "sent" and qt.get("expiry_date", today) < today) else qt["status"]
+    quotes.sort(key=lambda x: (x["issue_date"], x["quote_number"]), reverse=True)
+    return quotes
+
+
+@api.get("/entities/{entity_id}/quotes/{quote_id}")
+async def get_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    qt = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id}, {"_id": 0})
+    if not qt:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    qt["contact"] = await db.contacts.find_one({"id": qt["contact_id"]}, {"_id": 0})
+    return qt
+
+
+@api.post("/entities/{entity_id}/quotes")
+async def create_quote(entity_id: str, body: QuoteInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one quote line")
+    contact = await db.contacts.find_one({"id": body.contact_id, "entity_id": entity_id})
+    if not contact:
+        raise HTTPException(status_code=400, detail="Invalid customer")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    number = body.quote_number or await _next_number(entity_id, db.quotes, "QUO")
+    qt = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
+        "quote_number": number, "issue_date": body.issue_date, "expiry_date": body.expiry_date,
+        "due_date": body.expiry_date, "reference": body.reference or "",
+        "status": body.status if body.status in ("draft", "sent") else "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "invoice_id": None, "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.quotes.insert_one({**qt})
+    qt.pop("_id", None)
+    return qt
+
+
+@api.put("/entities/{entity_id}/quotes/{quote_id}")
+async def update_quote(entity_id: str, quote_id: str, body: QuoteInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    if existing["status"] not in ("draft", "sent"):
+        raise HTTPException(status_code=400, detail="Only draft or sent quotes can be edited")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    update = {"contact_id": body.contact_id, "issue_date": body.issue_date, "expiry_date": body.expiry_date,
+              "due_date": body.expiry_date, "reference": body.reference or "", "lines": computed,
+              "subtotal": subtotal, "tax_total": tax_total, "total": total, "status": body.status}
+    await db.quotes.update_one({"id": quote_id}, {"$set": update})
+    return await db.quotes.find_one({"id": quote_id}, {"_id": 0})
+
+
+async def _set_quote_status(entity_id, quote_id, from_statuses, to_status):
+    qt = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id})
+    if not qt:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    if qt["status"] not in from_statuses:
+        raise HTTPException(status_code=400, detail=f"Quote cannot move to {to_status} from {qt['status']}")
+    await db.quotes.update_one({"id": quote_id}, {"$set": {"status": to_status}})
+    return qt
+
+
+@api.post("/entities/{entity_id}/quotes/{quote_id}/send")
+async def send_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await _set_quote_status(entity_id, quote_id, ("draft",), "sent")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/quotes/{quote_id}/accept")
+async def accept_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await _set_quote_status(entity_id, quote_id, ("draft", "sent"), "accepted")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/quotes/{quote_id}/decline")
+async def decline_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await _set_quote_status(entity_id, quote_id, ("draft", "sent"), "declined")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/quotes/{quote_id}/convert")
+async def convert_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    qt = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id})
+    if not qt:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    if qt["status"] != "accepted":
+        raise HTTPException(status_code=400, detail="Only accepted quotes can be converted to an invoice")
+    if qt.get("invoice_id"):
+        raise HTTPException(status_code=400, detail="Quote already converted")
+    line_inputs = [InvoiceLineInput(description=l["description"], quantity=l["quantity"], unit_price=l["unit_price"],
+                                    account_id=l["account_id"], tax_rate_id=l.get("tax_rate_id")) for l in qt["lines"]]
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, line_inputs)
+    number = await _next_number(entity_id, db.invoices, "INV")
+    today = datetime.now(timezone.utc).date().isoformat()
+    inv = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": qt["contact_id"],
+        "invoice_number": number, "issue_date": today, "due_date": _plus_days_iso(today, 30),
+        "currency": "ZAR", "exchange_rate": 1.0, "reference": qt.get("reference", "") or f"From {qt['quote_number']}",
+        "status": "draft", "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "quote_id": qt["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.invoices.insert_one({**inv})
+    await db.quotes.update_one({"id": quote_id}, {"$set": {"status": "invoiced", "invoice_id": inv["id"]}})
+    return {"ok": True, "invoice_id": inv["id"], "invoice_number": number}
+
+
+@api.delete("/entities/{entity_id}/quotes/{quote_id}")
+async def delete_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    r = await db.quotes.delete_one({"id": quote_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    return {"ok": True}
+
+
+@api.get("/entities/{entity_id}/quotes/{quote_id}/pdf")
+async def quote_pdf(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    qt = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id}, {"_id": 0})
+    if not qt:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    entity = await _fetch_entity(entity_id)
+    contact = await db.contacts.find_one({"id": qt["contact_id"]}, {"_id": 0})
+    return _invoice_pdf(entity, contact, qt, kind="quote")
+
+
+# ------------------------- Fixed Assets -------------------------
+class FixedAssetInput(BaseModel):
+    name: str
+    asset_account_id: str
+    cost: float
+    useful_life_months: int
+    depreciation_start_date: str
+    salvage_value: float = 0
+    reference: Optional[str] = ""
+
+
+async def _post_depreciation(entity_id, asset, period_date, amount, user_id, user_name):
+    dep_exp = await _account_by_code(entity_id, "6700")
+    acc_dep = await _account_by_code(entity_id, "1590")
+    if not dep_exp or not acc_dep:
+        raise HTTPException(status_code=400, detail="Depreciation (6700) or Accumulated Depreciation (1590) account missing")
+    amount = money(amount)
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": period_date,
+        "reference": await _next_number(entity_id, db.journal_entries, "DEP"),
+        "narration": f"Depreciation — {asset['name']}", "source_type": "depreciation", "source_id": asset["id"],
+        "created_by": user_id, "created_by_name": user_name, "status": "posted",
+        "total_debit": amount, "total_credit": amount,
+        "lines": [
+            {"id": str(uuid.uuid4()), "account_id": dep_exp["id"], "account_code": dep_exp["code"], "account_name": dep_exp["name"],
+             "debit": amount, "credit": 0.0, "description": f"Depreciation {asset['name']}", "contact_id": None, "tracking_category_id": None},
+            {"id": str(uuid.uuid4()), "account_id": acc_dep["id"], "account_code": acc_dep["code"], "account_name": acc_dep["name"],
+             "debit": 0.0, "credit": amount, "description": f"Depreciation {asset['name']}", "contact_id": None, "tracking_category_id": None},
+        ],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    return je["id"]
+
+
+async def _depreciate_one(entity_id, asset, user_id, user_name):
+    remaining = money(asset["depreciable_base"] - asset["accumulated_depreciation"])
+    if remaining <= 0.005:
+        await db.fixed_assets.update_one({"id": asset["id"]}, {"$set": {"status": "fully_depreciated"}})
+        return None
+    amt = money(min(asset["monthly_amount"], remaining))
+    period = asset["next_depreciation_date"]
+    await _post_depreciation(entity_id, asset, period, amt, user_id, user_name)
+    new_acc = money(asset["accumulated_depreciation"] + amt)
+    status = "fully_depreciated" if new_acc >= asset["depreciable_base"] - 0.005 else "active"
+    nxt = _add_month(period)
+    await db.fixed_assets.update_one({"id": asset["id"]}, {"$set": {
+        "accumulated_depreciation": new_acc, "next_depreciation_date": nxt,
+        "last_depreciation_date": period, "status": status}})
+    asset["accumulated_depreciation"] = new_acc
+    asset["next_depreciation_date"] = nxt
+    asset["status"] = status
+    return amt
+
+
+async def _run_due_depreciation():
+    today = datetime.now(timezone.utc).date().isoformat()
+    assets = await db.fixed_assets.find({"status": "active"}, {"_id": 0}).to_list(5000)
+    posted = 0
+    for a in assets:
+        guard = 0
+        while a["status"] == "active" and a["next_depreciation_date"] <= today and guard < 120:
+            try:
+                r = await _depreciate_one(a["entity_id"], a, "system", "Depreciation Scheduler")
+            except Exception as e:
+                logger.error("Depreciation failed for %s: %s", a.get("id"), e)
+                break
+            if r is None:
+                break
+            posted += 1
+            guard += 1
+    logger.info("Depreciation run posted %d entries", posted)
+    return posted
+
+
+async def _assets_with_meta(entity_id):
+    assets = await db.fixed_assets.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    accts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    for a in assets:
+        ga = accts.get(a["asset_account_id"])
+        a["asset_account_name"] = f"{ga['code']} — {ga['name']}" if ga else "—"
+        a["book_value"] = money(a["cost"] - a["accumulated_depreciation"])
+    assets.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+    return assets
+
+
+@api.get("/entities/{entity_id}/fixed-assets")
+async def list_fixed_assets(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _assets_with_meta(entity_id)
+
+
+@api.post("/entities/{entity_id}/fixed-assets")
+async def create_fixed_asset(entity_id: str, body: FixedAssetInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    if body.cost <= 0 or body.useful_life_months <= 0:
+        raise HTTPException(status_code=400, detail="Cost and useful life must be greater than zero")
+    acct = await db.chart_of_accounts.find_one({"id": body.asset_account_id, "entity_id": entity_id})
+    if not acct or (acct.get("account_subtype") or "") != "fixed_asset":
+        raise HTTPException(status_code=400, detail="Asset account must be a fixed-asset account")
+    depreciable_base = money(body.cost - body.salvage_value)
+    monthly = money(depreciable_base / body.useful_life_months)
+    doc = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "name": body.name,
+        "asset_account_id": body.asset_account_id, "cost": money(body.cost),
+        "salvage_value": money(body.salvage_value), "useful_life_months": body.useful_life_months,
+        "depreciation_start_date": body.depreciation_start_date, "reference": body.reference or "",
+        "depreciable_base": depreciable_base, "monthly_amount": monthly,
+        "accumulated_depreciation": 0.0, "next_depreciation_date": body.depreciation_start_date,
+        "last_depreciation_date": None, "status": "active",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.fixed_assets.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/entities/{entity_id}/fixed-assets/{asset_id}")
+async def delete_fixed_asset(entity_id: str, asset_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.fixed_assets.delete_one({"id": asset_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/fixed-assets/{asset_id}/run-depreciation")
+async def run_asset_depreciation(entity_id: str, asset_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    a = await db.fixed_assets.find_one({"id": asset_id, "entity_id": entity_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if a["status"] != "active":
+        raise HTTPException(status_code=400, detail="Asset is fully depreciated or disposed")
+    amt = await _depreciate_one(entity_id, a, user["id"], user.get("full_name"))
+    if amt is None:
+        return {"ok": True, "posted": 0}
+    return {"ok": True, "posted": amt, "next_depreciation_date": a["next_depreciation_date"]}
+
+
+@api.post("/cron/asset-depreciation")
+async def cron_asset_depreciation(authorization: Optional[str] = Header(None)):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    asyncio.create_task(_run_due_depreciation())
+    return {"ok": True, "queued": True}
+
+
+# ------------------------- Historical Invoice Import -------------------------
+class InvoiceImportRow(BaseModel):
+    invoice_number: str
+    customer: str
+    issue_date: str
+    due_date: Optional[str] = ""
+    description: Optional[str] = ""
+    quantity: float = 1
+    unit_price: float = 0
+    account_code: Optional[str] = ""
+    tax_percent: Optional[float] = 0
+    status: Optional[str] = "sent"  # draft/sent
+
+
+class InvoiceImportInput(BaseModel):
+    rows: List[InvoiceImportRow]
+
+
+@api.post("/entities/{entity_id}/invoices/import")
+async def import_invoices(entity_id: str, body: InvoiceImportInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    accounts = {a["code"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    rates = await db.tax_rates.find({"entity_id": entity_id}).to_list(100)
+    contacts = await db.contacts.find({"entity_id": entity_id}).to_list(5000)
+    contact_by_name = {c["name"].strip().lower(): c for c in contacts}
+
+    def rate_for(pct):
+        pct = pct or 0
+        for r in rates:
+            if abs(r["rate_percent"] - pct) < 0.001:
+                return r["id"]
+        return None
+
+    # group rows by invoice_number
+    groups = {}
+    order = []
+    for row in body.rows:
+        key = row.invoice_number.strip()
+        if not key:
+            continue
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+
+    imported, errors = 0, []
+    for num in order:
+        rows = groups[num]
+        head = rows[0]
+        try:
+            existing = await db.invoices.find_one({"entity_id": entity_id, "invoice_number": num})
+            if existing:
+                errors.append({"invoice_number": num, "error": "Invoice number already exists"})
+                continue
+            cname = head.customer.strip()
+            contact = contact_by_name.get(cname.lower())
+            if not contact:
+                contact = {"id": str(uuid.uuid4()), "entity_id": entity_id, "name": cname, "type": "customer",
+                           "email": "", "phone": "", "billing_address": "", "tax_number": "", "default_currency": "ZAR",
+                           "created_at": datetime.now(timezone.utc).isoformat()}
+                await db.contacts.insert_one({**contact})
+                contact_by_name[cname.lower()] = contact
+            line_inputs = []
+            for r in rows:
+                code = (r.account_code or "").strip() or "4000"
+                acct = accounts.get(code)
+                if not acct:
+                    raise ValueError(f"Unknown account code {code}")
+                line_inputs.append(InvoiceLineInput(
+                    description=r.description or "Imported line", quantity=r.quantity or 1,
+                    unit_price=r.unit_price or 0, account_id=acct["id"], tax_rate_id=rate_for(r.tax_percent)))
+            computed, subtotal, tax_total, total = await _compute_invoice(entity_id, line_inputs)
+            status = head.status if head.status in ("draft", "sent") else "sent"
+            inv = {
+                "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": contact["id"],
+                "invoice_number": num, "issue_date": head.issue_date,
+                "due_date": head.due_date or head.issue_date, "currency": "ZAR", "exchange_rate": 1.0,
+                "reference": "Imported", "status": status, "lines": computed, "subtotal": subtotal,
+                "tax_total": tax_total, "total": total, "amount_paid": 0.0, "journal_entry_id": None,
+                "imported": True, "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if status == "sent":
+                inv["journal_entry_id"] = await _post_invoice_journal(entity_id, inv, user)
+            await db.invoices.insert_one({**inv})
+            imported += 1
+        except Exception as e:
+            errors.append({"invoice_number": num, "error": str(e)})
+    return {"imported": imported, "errors": errors}
 
 
 @api.get("/")

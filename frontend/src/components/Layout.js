@@ -22,17 +22,24 @@ import {
   ArrowsDownUp,
   ArrowsClockwise,
   Percent,
+  FileText,
+  Cube,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
   { label: null, items: [{ to: "/dashboard", label: "Dashboard", icon: SquaresFour }] },
   { label: "Sales", items: [
     { to: "/contacts", label: "Contacts", icon: AddressBook },
+    { to: "/quotes", label: "Quotes", icon: FileText },
     { to: "/invoices", label: "Invoices", icon: Receipt },
     { to: "/recurring-invoices", label: "Recurring", icon: ArrowsClockwise },
   ] },
   { label: "Purchases", items: [
     { to: "/bills", label: "Bills", icon: ReceiptX },
+    { to: "/recurring-bills", label: "Recurring Bills", icon: ArrowsClockwise },
+  ] },
+  { label: "Assets", items: [
+    { to: "/fixed-assets", label: "Fixed Assets", icon: Cube },
   ] },
   { label: "Banking", items: [
     { to: "/banking", label: "Bank & Reconcile", icon: Bank },
