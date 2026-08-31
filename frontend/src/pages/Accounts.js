@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { API, formatApiErrorDetail } from "../api";
-import { Plus, PencilSimple, Trash, DownloadSimple, MagnifyingGlass, FileXls, FilePdf } from "@phosphor-icons/react";
+import { Plus, PencilSimple, Trash, DownloadSimple, MagnifyingGlass, FileXls, FilePdf, UploadSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const TYPES = ["asset", "liability", "equity", "revenue", "expense"];
@@ -84,6 +84,36 @@ export default function Accounts() {
       });
   };
 
+  const parseCsv = (text) => {
+    const lines = text.split(/\r?\n/).filter((l) => l.trim());
+    if (lines.length === 0) return [];
+    const header = lines[0].toLowerCase();
+    const hasHeader = header.includes("code") && header.includes("name");
+    const dataLines = hasHeader ? lines.slice(1) : lines;
+    return dataLines.map((line) => {
+      const cols = line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+      return { code: cols[0] || "", name: cols[1] || "", account_type: cols[2] || "", account_subtype: cols[3] || "" };
+    });
+  };
+
+  const onImportFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    const rows = parseCsv(text);
+    if (rows.length === 0) return toast.error("No rows found in CSV");
+    try {
+      const { data } = await client.post(`/entities/${activeEntityId}/accounts/import`, { rows });
+      const msg = `Imported: ${data.created} created, ${data.updated} updated${data.errors.length ? `, ${data.errors.length} skipped` : ""}`;
+      data.errors.length ? toast.warning(msg) : toast.success(msg);
+      if (data.errors.length) console.warn("Import errors:", data.errors);
+      load();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail));
+    }
+  };
+
   return (
     <div className="p-8">
       <div className="flex items-end justify-between mb-6 flex-wrap gap-4">
@@ -99,6 +129,14 @@ export default function Accounts() {
           <button onClick={() => exportFile("excel")} data-testid="export-accounts-excel" className="flex items-center gap-1.5 text-sm font-medium px-3 py-2.5 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150">
             <FileXls size={16} weight="bold" /> Excel
           </button>
+          {canEdit && (
+            <>
+              <input type="file" accept=".csv" id="coa-import-input" data-testid="coa-import-input" onChange={onImportFile} className="hidden" />
+              <button onClick={() => document.getElementById("coa-import-input").click()} data-testid="import-accounts-button" className="flex items-center gap-1.5 text-sm font-medium px-3 py-2.5 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150">
+                <UploadSimple size={16} weight="bold" /> Import CSV
+              </button>
+            </>
+          )}
           {canEdit && (
             <button onClick={() => setModal({ mode: "create", data: EMPTY })} data-testid="add-account-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
               <Plus size={16} weight="bold" /> Add Account

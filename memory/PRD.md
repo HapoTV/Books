@@ -22,7 +22,7 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 4. Ledger (journal_entries) is single source of truth.
 
 ## Implemented (2026-06)
-### Stage 1 — Foundation ✅ (tested 100% backend + frontend)
+### Stage 1 — Foundation ✅ (tested 100%)
 - JWT auth: register/login/logout/me. Seeded owner on all 7 entities.
 - 7 entities seeded (Hapo Electronics, Media, Payment Solutions, Technology, Cloud Solutions, Energy Solutions + Hapo Group holding), ZAR, fiscal year start 03-01, subsidiaries linked to Group parent.
 - Top-nav Entity Switcher (holding vs subsidiary badges).
@@ -31,6 +31,17 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - Journal Entries list: filter by date range + status, expandable line detail, edit.
 - Dashboard: metric cards (assets/liabilities/revenue/expenses), net income, balances chart, recent entries.
 - PDF + Excel export for COA and Journal Entries.
+
+### Stage 2 (partial) — Sales & Contacts + Reporting/Admin ✅ (tested 100%)
+- **Contacts** CRUD (customer/supplier/both), search + type filter, delete blocked when invoices exist.
+- **Sales Invoices**: line items with revenue account + VAT per line (seeded VAT 15% & Zero-Rated 0% per entity), live subtotal/VAT/total, draft vs Approve&Send. On send, auto-posts a balanced journal entry (Dr AR 1100 = total, Cr revenue = net, Cr VAT Output 2100 = tax). Status tracking (draft/sent/partial/paid/overdue/void), server-side tax-invoice PDF.
+- **Payments**: record against sent invoices to a bank/cash account; posts Dr Bank / Cr AR journal; updates status partial/paid; overpayment rejected; void blocked once payments exist.
+- **Trial Balance** report per entity as-of date (posted entries), balanced indicator, PDF + Excel export.
+- **Bulk COA CSV import** (code,name,account_type,account_subtype) — upsert by code, invalid rows reported.
+- **Team & Access**: owner/admin-only role matrix across all 7 entities; invite colleague (name/email/temp password + per-entity roles); change/remove roles per entity.
+
+### Stage 2 remaining (P0 next)
+- Bills (AP) mirror of invoices; supplier payments; recurring not yet.
 
 ## Prioritized Backlog (remaining)
 - **P0 Stage 2**: Contacts CRUD; Sales invoices (line items, tax/line, auto-post JE, PDF); Bills (AP); Payments with auto-post.

@@ -538,6 +538,572 @@ def _pdf_response(title, subtitle, headers, rows, filename="export"):
     )
 
 
+# ===========================================================================
+# STAGE 2 — Contacts, Tax Rates, Invoices, Reports, COA Import, Team
+# ===========================================================================
+
+class ContactInput(BaseModel):
+    name: str
+    type: str = "customer"  # customer/supplier/both
+    email: Optional[str] = ""
+    phone: Optional[str] = ""
+    billing_address: Optional[str] = ""
+    tax_number: Optional[str] = ""
+    default_currency: str = "ZAR"
+
+
+class InvoiceLineInput(BaseModel):
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    account_id: str
+    tax_rate_id: Optional[str] = None
+
+
+class InvoiceInput(BaseModel):
+    contact_id: str
+    invoice_number: Optional[str] = ""
+    issue_date: str
+    due_date: str
+    currency: str = "ZAR"
+    reference: Optional[str] = ""
+    status: str = "draft"  # draft/sent
+    lines: List[InvoiceLineInput]
+
+
+class PaymentInput(BaseModel):
+    date: str
+    amount: float
+    bank_account_id: str  # chart_of_accounts id (bank GL)
+    method: Optional[str] = "eft"
+    reference: Optional[str] = ""
+
+
+class InviteInput(BaseModel):
+    email: EmailStr
+    full_name: str
+    password: str
+    roles: List[dict] = []  # [{entity_id, role}]
+
+
+class RoleInput(BaseModel):
+    user_id: str
+    entity_id: str
+    role: str
+
+
+async def _account_by_code(entity_id: str, code: str):
+    return await db.chart_of_accounts.find_one({"entity_id": entity_id, "code": code})
+
+
+async def _next_number(entity_id: str, collection, prefix: str) -> str:
+    count = await collection.count_documents({"entity_id": entity_id})
+    return f"{prefix}-{count + 1:05d}"
+
+
+# ------------------------- Tax Rates -------------------------
+@api.get("/entities/{entity_id}/tax-rates")
+async def list_tax_rates(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rates = await db.tax_rates.find({"entity_id": entity_id, "is_active": True}, {"_id": 0}).to_list(100)
+    rates.sort(key=lambda r: r["rate_percent"])
+    return rates
+
+
+# ------------------------- Contacts -------------------------
+@api.get("/entities/{entity_id}/contacts")
+async def list_contacts(entity_id: str, type: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"entity_id": entity_id}
+    if type and type != "all":
+        q["type"] = {"$in": [type, "both"]}
+    contacts = await db.contacts.find(q, {"_id": 0}).to_list(2000)
+    contacts.sort(key=lambda c: c["name"].lower())
+    return contacts
+
+
+@api.post("/entities/{entity_id}/contacts")
+async def create_contact(entity_id: str, body: ContactInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, **body.model_dump(),
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.contacts.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/entities/{entity_id}/contacts/{contact_id}")
+async def update_contact(entity_id: str, contact_id: str, body: ContactInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    r = await db.contacts.update_one({"id": contact_id, "entity_id": entity_id}, {"$set": body.model_dump()})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    return await db.contacts.find_one({"id": contact_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/contacts/{contact_id}")
+async def delete_contact(entity_id: str, contact_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    used = await db.invoices.find_one({"entity_id": entity_id, "contact_id": contact_id})
+    if used:
+        raise HTTPException(status_code=400, detail="Cannot delete a contact with invoices")
+    r = await db.contacts.delete_one({"id": contact_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    return {"ok": True}
+
+
+# ------------------------- Invoices -------------------------
+async def _compute_invoice(entity_id: str, lines: List[InvoiceLineInput]):
+    rates = {r["id"]: r for r in await db.tax_rates.find({"entity_id": entity_id}).to_list(100)}
+    accounts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    computed = []
+    subtotal = 0.0
+    tax_total = 0.0
+    for l in lines:
+        if l.account_id not in accounts:
+            raise HTTPException(status_code=400, detail="Invalid revenue account on a line")
+        net = money(l.quantity * l.unit_price)
+        rate = rates.get(l.tax_rate_id)
+        rate_pct = rate["rate_percent"] if rate else 0.0
+        tax = money(net * rate_pct / 100)
+        subtotal += net
+        tax_total += tax
+        computed.append({
+            "id": str(uuid.uuid4()), "description": l.description, "quantity": l.quantity,
+            "unit_price": money(l.unit_price), "account_id": l.account_id,
+            "account_code": accounts[l.account_id]["code"], "account_name": accounts[l.account_id]["name"],
+            "tax_rate_id": l.tax_rate_id, "tax_rate_percent": rate_pct, "tax_amount": tax,
+            "line_total": money(net + tax), "net": net,
+        })
+    return computed, money(subtotal), money(tax_total), money(subtotal + tax_total)
+
+
+async def _post_invoice_journal(entity_id: str, invoice: dict, user: dict):
+    ar = await _account_by_code(entity_id, "1100")  # Accounts Receivable
+    vat = await _account_by_code(entity_id, "2100")  # VAT Output
+    if not ar:
+        raise HTTPException(status_code=400, detail="Accounts Receivable (1100) account missing")
+    lines = [{
+        "id": str(uuid.uuid4()), "account_id": ar["id"], "account_code": ar["code"], "account_name": ar["name"],
+        "debit": invoice["total"], "credit": 0.0, "description": f"Invoice {invoice['invoice_number']}",
+        "contact_id": invoice["contact_id"], "tracking_category_id": None,
+    }]
+    for l in invoice["lines"]:
+        lines.append({
+            "id": str(uuid.uuid4()), "account_id": l["account_id"], "account_code": l["account_code"],
+            "account_name": l["account_name"], "debit": 0.0, "credit": l["net"],
+            "description": l["description"], "contact_id": invoice["contact_id"], "tracking_category_id": None,
+        })
+    if invoice["tax_total"] > 0 and vat:
+        lines.append({
+            "id": str(uuid.uuid4()), "account_id": vat["id"], "account_code": vat["code"],
+            "account_name": vat["name"], "debit": 0.0, "credit": invoice["tax_total"],
+            "description": f"VAT on {invoice['invoice_number']}", "contact_id": invoice["contact_id"],
+            "tracking_category_id": None,
+        })
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": invoice["issue_date"],
+        "reference": invoice["invoice_number"], "narration": f"Sales invoice {invoice['invoice_number']}",
+        "source_type": "invoice", "source_id": invoice["id"], "created_by": user["id"],
+        "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": invoice["total"], "total_credit": invoice["total"], "lines": lines,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    return je["id"]
+
+
+@api.get("/entities/{entity_id}/invoices")
+async def list_invoices(entity_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"entity_id": entity_id}
+    if status and status != "all":
+        q["status"] = status
+    invoices = await db.invoices.find(q, {"_id": 0}).to_list(3000)
+    # attach contact names + overdue flag
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    today = datetime.now(timezone.utc).date().isoformat()
+    for inv in invoices:
+        inv["contact_name"] = contacts.get(inv["contact_id"], {}).get("name", "—")
+        if inv["status"] in ("sent", "partial") and inv["due_date"] < today:
+            inv["status_display"] = "overdue"
+        else:
+            inv["status_display"] = inv["status"]
+    invoices.sort(key=lambda i: (i["issue_date"], i["invoice_number"]), reverse=True)
+    return invoices
+
+
+@api.get("/entities/{entity_id}/invoices/{invoice_id}")
+async def get_invoice(entity_id: str, invoice_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    inv["contact"] = await db.contacts.find_one({"id": inv["contact_id"]}, {"_id": 0})
+    return inv
+
+
+@api.post("/entities/{entity_id}/invoices")
+async def create_invoice(entity_id: str, body: InvoiceInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one invoice line")
+    contact = await db.contacts.find_one({"id": body.contact_id, "entity_id": entity_id})
+    if not contact:
+        raise HTTPException(status_code=400, detail="Invalid customer")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, body.lines)
+    number = body.invoice_number or await _next_number(entity_id, db.invoices, "INV")
+    inv = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
+        "invoice_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
+        "currency": body.currency, "exchange_rate": 1.0, "reference": body.reference or "",
+        "status": body.status if body.status in ("draft", "sent") else "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if inv["status"] == "sent":
+        inv["journal_entry_id"] = await _post_invoice_journal(entity_id, inv, user)
+    await db.invoices.insert_one({**inv})
+    inv.pop("_id", None)
+    return inv
+
+
+@api.put("/entities/{entity_id}/invoices/{invoice_id}")
+async def update_invoice(entity_id: str, invoice_id: str, body: InvoiceInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if existing["status"] != "draft":
+        raise HTTPException(status_code=400, detail="Only draft invoices can be edited")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, body.lines)
+    update = {
+        "contact_id": body.contact_id, "issue_date": body.issue_date, "due_date": body.due_date,
+        "reference": body.reference or "", "lines": computed, "subtotal": subtotal,
+        "tax_total": tax_total, "total": total, "status": body.status,
+    }
+    if body.status == "sent":
+        merged = {**existing, **update}
+        update["journal_entry_id"] = await _post_invoice_journal(entity_id, merged, user)
+    await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+    return await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+
+
+@api.post("/entities/{entity_id}/invoices/{invoice_id}/send")
+async def send_invoice(entity_id: str, invoice_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if inv["status"] != "draft":
+        raise HTTPException(status_code=400, detail="Invoice already sent")
+    je_id = await _post_invoice_journal(entity_id, inv, user)
+    await db.invoices.update_one({"id": invoice_id}, {"$set": {"status": "sent", "journal_entry_id": je_id}})
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/invoices/{invoice_id}/payment")
+async def record_payment(entity_id: str, invoice_id: str, body: PaymentInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if inv["status"] in ("draft", "void"):
+        raise HTTPException(status_code=400, detail="Send the invoice before recording a payment")
+    bank = await db.chart_of_accounts.find_one({"id": body.bank_account_id, "entity_id": entity_id})
+    ar = await _account_by_code(entity_id, "1100")
+    if not bank or not ar:
+        raise HTTPException(status_code=400, detail="Invalid bank account")
+    outstanding = money(inv["total"] - inv.get("amount_paid", 0))
+    amount = money(body.amount)
+    if amount <= 0 or amount > outstanding + 0.001:
+        raise HTTPException(status_code=400, detail=f"Payment must be between 0 and R{outstanding:,.2f}")
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.date,
+        "reference": await _next_number(entity_id, db.journal_entries, "PMT"),
+        "narration": f"Payment for {inv['invoice_number']}", "source_type": "payment",
+        "source_id": inv["id"], "created_by": user["id"], "created_by_name": user.get("full_name"),
+        "status": "posted", "total_debit": amount, "total_credit": amount,
+        "lines": [
+            {"id": str(uuid.uuid4()), "account_id": bank["id"], "account_code": bank["code"],
+             "account_name": bank["name"], "debit": amount, "credit": 0.0,
+             "description": f"Payment {inv['invoice_number']}", "contact_id": inv["contact_id"], "tracking_category_id": None},
+            {"id": str(uuid.uuid4()), "account_id": ar["id"], "account_code": ar["code"],
+             "account_name": ar["name"], "debit": 0.0, "credit": amount,
+             "description": f"Payment {inv['invoice_number']}", "contact_id": inv["contact_id"], "tracking_category_id": None},
+        ],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    await db.payments.insert_one({
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": inv["contact_id"],
+        "date": body.date, "amount": amount, "currency": inv["currency"], "applied_to": inv["id"],
+        "bank_account_id": body.bank_account_id, "method": body.method, "reference": body.reference,
+        "journal_entry_id": je["id"], "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    new_paid = money(inv.get("amount_paid", 0) + amount)
+    new_status = "paid" if new_paid >= inv["total"] - 0.001 else "partial"
+    await db.invoices.update_one({"id": invoice_id}, {"$set": {"amount_paid": new_paid, "status": new_status}})
+    return {"ok": True, "amount_paid": new_paid, "status": new_status}
+
+
+@api.post("/entities/{entity_id}/invoices/{invoice_id}/void")
+async def void_invoice(entity_id: str, invoice_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if money(inv.get("amount_paid", 0)) > 0:
+        raise HTTPException(status_code=400, detail="Cannot void an invoice with recorded payments. Reverse the payments first.")
+    await db.invoices.update_one({"id": invoice_id}, {"$set": {"status": "void"}})
+    if inv.get("journal_entry_id"):
+        await db.journal_entries.update_one({"id": inv["journal_entry_id"]}, {"$set": {"status": "void"}})
+    return {"ok": True}
+
+
+@api.get("/entities/{entity_id}/invoices/{invoice_id}/pdf")
+async def invoice_pdf(entity_id: str, invoice_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    entity = await _fetch_entity(entity_id)
+    contact = await db.contacts.find_one({"id": inv["contact_id"]}, {"_id": 0})
+    return _invoice_pdf(entity, contact, inv)
+
+
+def _invoice_pdf(entity, contact, inv):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=18 * mm, bottomMargin=15 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
+    styles = getSampleStyleSheet()
+    klein = colors.HexColor("#002FA7")
+    title = ParagraphStyle("t", parent=styles["Title"], fontSize=26, textColor=klein, alignment=2)
+    company = ParagraphStyle("c", parent=styles["Normal"], fontSize=13, textColor=colors.HexColor("#09090B"), leading=16)
+    small = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#52525B"), leading=13)
+    bold = ParagraphStyle("b", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#09090B"), leading=13)
+
+    header = Table([[
+        Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company),
+        Paragraph("TAX INVOICE", title),
+    ]], colWidths=[95 * mm, 75 * mm])
+    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+
+    meta = Table([
+        [Paragraph("<b>Bill To</b>", bold), Paragraph("<b>Invoice #</b>", bold), Paragraph(inv["invoice_number"], small)],
+        [Paragraph(f"{contact.get('name','') if contact else ''}<br/>{(contact or {}).get('billing_address','') or ''}<br/>{(contact or {}).get('email','') or ''}", small),
+         Paragraph("<b>Issue Date</b>", bold), Paragraph(inv["issue_date"], small)],
+        ["", Paragraph("<b>Due Date</b>", bold), Paragraph(inv["due_date"], small)],
+    ], colWidths=[95 * mm, 35 * mm, 40 * mm])
+    meta.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 3)]))
+
+    data = [["Description", "Qty", "Unit Price", "VAT %", "Amount"]]
+    for l in inv["lines"]:
+        data.append([l["description"], f"{l['quantity']:g}", f"R {l['unit_price']:,.2f}",
+                     f"{l['tax_rate_percent']:g}%", f"R {l['net']:,.2f}"])
+    tbl = Table(data, colWidths=[80 * mm, 18 * mm, 30 * mm, 18 * mm, 24 * mm], repeatRows=1)
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), klein), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E4E4E7")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F4F5")]),
+        ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]))
+
+    totals = Table([
+        ["Subtotal", f"R {inv['subtotal']:,.2f}"],
+        ["VAT", f"R {inv['tax_total']:,.2f}"],
+        ["Total Due", f"R {inv['total']:,.2f}"],
+        ["Paid", f"R {inv.get('amount_paid', 0):,.2f}"],
+        ["Balance", f"R {money(inv['total'] - inv.get('amount_paid', 0)):,.2f}"],
+    ], colWidths=[35 * mm, 35 * mm], hAlign="RIGHT")
+    totals.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 10), ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
+        ("LINEABOVE", (0, 2), (-1, 2), 1, klein), ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
+        ("TEXTCOLOR", (0, 2), (-1, 2), klein), ("TOPPADDING", (0, 0), (-1, -1), 4),
+    ]))
+
+    elements = [header, Spacer(1, 8 * mm), meta, Spacer(1, 8 * mm), tbl, Spacer(1, 6 * mm), totals]
+    doc.build(elements)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{inv["invoice_number"]}.pdf"'})
+
+
+# ------------------------- Trial Balance -------------------------
+async def _trial_balance_rows(entity_id: str, as_of: Optional[str]):
+    accounts = await db.chart_of_accounts.find({"entity_id": entity_id}, {"_id": 0}).to_list(1000)
+    accounts.sort(key=lambda a: a["code"])
+    q = {"entity_id": entity_id, "status": "posted"}
+    if as_of:
+        q["date"] = {"$lte": as_of}
+    entries = await db.journal_entries.find(q, {"_id": 0}).to_list(20000)
+    bal = {}
+    for e in entries:
+        for l in e["lines"]:
+            bal.setdefault(l["account_id"], 0.0)
+            bal[l["account_id"]] += l["debit"] - l["credit"]
+    rows = []
+    total_debit = 0.0
+    total_credit = 0.0
+    for a in accounts:
+        net = money(bal.get(a["id"], 0.0))
+        if net == 0:
+            continue
+        debit = net if net > 0 else 0.0
+        credit = -net if net < 0 else 0.0
+        total_debit += debit
+        total_credit += credit
+        rows.append({"code": a["code"], "name": a["name"], "account_type": a["account_type"],
+                     "debit": money(debit), "credit": money(credit)})
+    return rows, money(total_debit), money(total_credit)
+
+
+@api.get("/entities/{entity_id}/reports/trial-balance")
+async def trial_balance(entity_id: str, as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rows, td, tc = await _trial_balance_rows(entity_id, as_of)
+    return {"as_of": as_of, "rows": rows, "total_debit": td, "total_credit": tc, "balanced": td == tc}
+
+
+@api.get("/entities/{entity_id}/reports/trial-balance/export")
+async def trial_balance_export(entity_id: str, format: str = Query("pdf"), as_of: Optional[str] = None,
+                               user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    rows, td, tc = await _trial_balance_rows(entity_id, as_of)
+    headers = ["Code", "Account", "Debit (R)", "Credit (R)"]
+    body_rows = [[r["code"], r["name"], f"{r['debit']:,.2f}" if r["debit"] else "",
+                  f"{r['credit']:,.2f}" if r["credit"] else ""] for r in rows]
+    body_rows.append(["", "TOTAL", f"{td:,.2f}", f"{tc:,.2f}"])
+    sub = f"{entity['name']} · As of {as_of or 'today'}"
+    if format == "excel":
+        return _excel_response(f"trial_balance_{entity['name']}", headers, body_rows)
+    return _pdf_response("Trial Balance", sub, headers, body_rows, filename=f"trial_balance_{entity['name']}")
+
+
+# ------------------------- COA CSV Import -------------------------
+class CoaImportRow(BaseModel):
+    code: str
+    name: str
+    account_type: str
+    account_subtype: Optional[str] = ""
+
+
+class CoaImportInput(BaseModel):
+    rows: List[CoaImportRow]
+
+
+@api.post("/entities/{entity_id}/accounts/import")
+async def import_accounts(entity_id: str, body: CoaImportInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    created = 0
+    updated = 0
+    errors = []
+    valid_types = {"asset", "liability", "equity", "revenue", "expense"}
+    for i, row in enumerate(body.rows):
+        at = (row.account_type or "").strip().lower()
+        if not row.code.strip() or not row.name.strip():
+            errors.append(f"Row {i + 1}: code and name required")
+            continue
+        if at not in valid_types:
+            errors.append(f"Row {i + 1} ({row.code}): invalid type '{row.account_type}'")
+            continue
+        existing = await db.chart_of_accounts.find_one({"entity_id": entity_id, "code": row.code.strip()})
+        if existing:
+            await db.chart_of_accounts.update_one({"id": existing["id"]}, {"$set": {
+                "name": row.name.strip(), "account_type": at,
+                "account_subtype": (row.account_subtype or "").strip(), "is_active": True}})
+            updated += 1
+        else:
+            await db.chart_of_accounts.insert_one({
+                "id": str(uuid.uuid4()), "entity_id": entity_id, "code": row.code.strip(),
+                "name": row.name.strip(), "account_type": at,
+                "account_subtype": (row.account_subtype or "").strip(),
+                "is_group_account": False, "tax_rate_id": None, "is_active": True})
+            created += 1
+    return {"created": created, "updated": updated, "errors": errors}
+
+
+# ------------------------- Team & Access -------------------------
+@api.get("/team/users")
+async def team_users(user: dict = Depends(current_user)):
+    # Only users who are owner/admin on at least one entity may view the team
+    my_roles = await db.user_entity_roles.find({"user_id": user["id"]}).to_list(100)
+    if not any(r["role"] in ("owner", "admin") for r in my_roles):
+        raise HTTPException(status_code=403, detail="Only owners/admins can view the team")
+    users = await db.users.find({}, {"password_hash": 0}).to_list(1000)
+    all_roles = await db.user_entity_roles.find({}).to_list(5000)
+    roles_by_user = {}
+    for r in all_roles:
+        roles_by_user.setdefault(r["user_id"], {})[r["entity_id"]] = r["role"]
+    out = []
+    for u in users:
+        uid = str(u["_id"])
+        out.append({"id": uid, "email": u["email"], "full_name": u.get("full_name"),
+                    "roles": roles_by_user.get(uid, {})})
+    out.sort(key=lambda x: (x["full_name"] or x["email"]).lower())
+    return out
+
+
+async def _assert_can_manage(user: dict, entity_id: str):
+    role = await user_role_for_entity(user["id"], entity_id)
+    if role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only owners/admins can manage access for this entity")
+
+
+@api.post("/team/invite")
+async def team_invite(body: InviteInput, user: dict = Depends(current_user)):
+    for r in body.roles:
+        await _assert_can_manage(user, r["entity_id"])
+    if not body.roles:
+        raise HTTPException(status_code=400, detail="Assign at least one entity role")
+    email = body.email.lower().strip()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        uid = str(existing["_id"])
+    else:
+        res = await db.users.insert_one({
+            "email": email, "full_name": body.full_name,
+            "password_hash": hash_password(body.password),
+            "created_at": datetime.now(timezone.utc).isoformat()})
+        uid = str(res.inserted_id)
+    for r in body.roles:
+        if r["role"] not in ROLE_RANK:
+            continue
+        await db.user_entity_roles.update_one(
+            {"user_id": uid, "entity_id": r["entity_id"]},
+            {"$set": {"user_id": uid, "entity_id": r["entity_id"], "role": r["role"]}}, upsert=True)
+    return {"id": uid, "email": email, "full_name": body.full_name}
+
+
+@api.put("/team/roles")
+async def set_role(body: RoleInput, user: dict = Depends(current_user)):
+    await _assert_can_manage(user, body.entity_id)
+    if body.role not in ROLE_RANK:
+        raise HTTPException(status_code=400, detail="Invalid role")
+    await db.user_entity_roles.update_one(
+        {"user_id": body.user_id, "entity_id": body.entity_id},
+        {"$set": {"user_id": body.user_id, "entity_id": body.entity_id, "role": body.role}}, upsert=True)
+    return {"ok": True}
+
+
+@api.delete("/team/roles")
+async def remove_role(user_id: str, entity_id: str, user: dict = Depends(current_user)):
+    await _assert_can_manage(user, entity_id)
+    if user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="You cannot remove your own access")
+    await db.user_entity_roles.delete_one({"user_id": user_id, "entity_id": entity_id})
+    return {"ok": True}
+
+
 @api.get("/")
 async def root():
     return {"message": "Hapo Group Accounting API", "status": "ok"}
@@ -620,6 +1186,18 @@ async def seed():
         exists = await db.user_entity_roles.find_one({"user_id": admin_id, "entity_id": e["id"]})
         if not exists:
             await db.user_entity_roles.insert_one({"user_id": admin_id, "entity_id": e["id"], "role": "owner"})
+
+    # Seed default tax rates per entity (South African VAT)
+    await db.invoices.create_index([("entity_id", 1), ("invoice_number", 1)])
+    await db.contacts.create_index([("entity_id", 1)])
+    for e in all_ents:
+        if await db.tax_rates.count_documents({"entity_id": e["id"]}) == 0:
+            await db.tax_rates.insert_many([
+                {"id": str(uuid.uuid4()), "entity_id": e["id"], "name": "VAT 15%",
+                 "rate_percent": 15.0, "tax_type": "output", "is_active": True},
+                {"id": str(uuid.uuid4()), "entity_id": e["id"], "name": "Zero-Rated 0%",
+                 "rate_percent": 0.0, "tax_type": "output", "is_active": True},
+            ])
 
 
 @app.on_event("startup")

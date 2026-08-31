@@ -7,6 +7,11 @@ import Dashboard from "@/pages/Dashboard";
 import Accounts from "@/pages/Accounts";
 import Journals from "@/pages/Journals";
 import JournalEditor from "@/pages/JournalEditor";
+import Contacts from "@/pages/Contacts";
+import Invoices from "@/pages/Invoices";
+import InvoiceEditor from "@/pages/InvoiceEditor";
+import TrialBalance from "@/pages/TrialBalance";
+import Team from "@/pages/Team";
 import { Toaster } from "@/components/ui/sonner";
 
 function Loading() {
@@ -43,6 +48,12 @@ function App() {
             <Route path="/journals" element={<Protected><Journals /></Protected>} />
             <Route path="/journals/new" element={<Protected><JournalEditor /></Protected>} />
             <Route path="/journals/:id" element={<Protected><JournalEditor /></Protected>} />
+            <Route path="/contacts" element={<Protected><Contacts /></Protected>} />
+            <Route path="/invoices" element={<Protected><Invoices /></Protected>} />
+            <Route path="/invoices/new" element={<Protected><InvoiceEditor /></Protected>} />
+            <Route path="/invoices/:id" element={<Protected><InvoiceEditor /></Protected>} />
+            <Route path="/trial-balance" element={<Protected><TrialBalance /></Protected>} />
+            <Route path="/team" element={<Protected><Team /></Protected>} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
           <Toaster position="top-right" />

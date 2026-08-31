@@ -1,0 +1,30 @@
+{
+  "summary": "Stage 2 end-to-end testing complete for Contacts, Invoices (create/send/edit/void/PDF/payment), Trial Balance, COA CSV Import, and Team & Access. Backend: 17/17 pytest tests pass in test_stage2.py (contacts CRUD + delete-with-invoice rejection, tax rates seeded 0%/15%, invoice draft has no JE, sent invoice auto-posts balanced JE Dr AR 11500 / Cr Revenue 10000 / Cr VAT 1500, /send action on draft posts + double-send 400, sent invoice edit 400, PDF %PDF header, partial payment then paid + payment JE Dr Bank/Cr AR + overpayment 400, void sets JE status void, trial-balance balanced + PDF + Excel exports, COA import creates valid + reports invalid type errors, team_users owner OK / viewer 403, invite + role change + delete role, viewer cannot change role 403). Frontend flows verified live via Playwright: login, contacts create/edit/filter/delete-rejection, invoice create with live totals showing exactly R\u00a010\u00a0000,00 subtotal + R\u00a01\u00a0500,00 VAT + R\u00a011\u00a0500,00 total for 10x1000 @ 15%, Approve & Send produced INV-00009 and immediately visible in journal-entries, PDF button rendered, 500 partial payment moves invoice to 'partial', overpayment rejected with toast 'Payment must be between 0 and R11,000.00', contact-delete-with-invoice rejected with toast 'Cannot delete a contact with invoices', Trial Balance shows balanced R\u00a043\u00a0415,00 = R\u00a043\u00a0415,00 with green balanced indicator and PDF/Excel export buttons, Team page shows 6 users \u00d7 7 entities = 42 role dropdowns and Invite Colleague button.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "InvoiceEditor (also JournalEditor)", "issues": ["React hydration warning: '<span> cannot be a child of <option>' - Emergent visual-editing instrumentation wraps dynamic {a.code} \u2014 {a.name} option text in a <span data-ve-dynamic>. Non-blocking, pollutes console. Same class of warning previously reported for JournalEditor in iteration_1. Consider concatenating the option label into a single expression or setting an aria-label to sidestep the instrumentation split."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_stage2.py", "/app/test_reports/pytest/stage2_results.xml"],
+  "action_items": [
+    "Optional: suppress the <span>-in-<option> hydration warning in InvoiceEditor.js line 125 and Team.js (invite modal / role selects), same root cause as JournalEditor iteration_1 note."
+  ],
+  "critical_code_review_comments": [
+    "_next_number uses count_documents to generate INV-#####/PMT-##### references (server.py:600). Race condition under concurrent invoice/payment posting can generate duplicate numbers - same concern flagged for JEs in Stage 1. Consider using a per-entity counters collection with $inc + upsert.",
+    "server.py is now 1208 lines - splitting into routers (contacts, invoices, reports, team) is overdue. Iteration_1 already flagged this at 630 lines.",
+    "Voiding a paid/partial invoice is allowed by /invoices/{id}/void (server.py:852-861) and it only flips the status + voids the sales JE, but the payment journal entries (source_type=payment) remain posted. This will leave the ledger unbalanced from an audit trail perspective. Recommend either blocking void when amount_paid > 0 or also voiding related payment JEs.",
+    "Invoice /send accepts only 'draft' but /create accepts status in ('draft','sent') only - any other value silently coerces to 'draft' (server.py:761). Consider 400 on invalid status.",
+    "team_invite (server.py:1060) allows creating a user for an email the caller can only partially manage (they must own every entity in the roles list, which is enforced) - good. But if the user already exists, the endpoint silently reuses them without any consent/verification signal. Acceptable for internal team but worth documenting.",
+    "InvoiceEditor auto-picks first revenue account when the user selects a line-account with an empty string on initial line: it works, but the useEffect that preselects VAT overwrites tax_rate_id whenever tax rates load, even for lines a user has just cleared (InvoiceEditor.js:35-37). Edge case only."
+  ],
+  "updated_files": ["/app/backend/tests/test_stage2.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "Owner: dumile@hapogroup.co.za / Hapo@2026. Ephemeral viewer accounts created inside tests (viewer_*@test.com / Viewer@2026). Invite tests create invitee_*@test.com / Invitee@2026.",
+  "seed_data_creation": "Several TEST_-prefixed contacts and invoices (INV-00002..INV-00009 approximately) created on Hapo Electronics during backend + frontend runs. Some invoices in 'sent' or 'partial' state remain (linked payment JEs PMT-#####). No production data touched.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Stage 2 features (Contacts / Invoices / Trial Balance / Team / COA Import) are fully green. Regression suite: /app/backend/tests/test_stage2.py (17 tests, serial-safe, run with pytest -n 0). Stage 1 suite at /app/backend/tests/backend_test.py still passes. Known cosmetic issue: <span>-in-<option> hydration warning from Emergent visual-editing instrumentation on any <option>{expr}</option> - purely instrumentation, no functional impact. When testing future stages, prefer using the first entity (Hapo Electronics) and the 15% VAT rate id returned by GET /api/entities/{id}/tax-rates."
+}

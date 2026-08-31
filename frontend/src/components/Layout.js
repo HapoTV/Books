@@ -8,12 +8,20 @@ import {
   BookOpen,
   SignOut,
   Buildings,
+  UsersThree,
+  Receipt,
+  AddressBook,
+  ChartPieSlice,
 } from "@phosphor-icons/react";
 
 const NAV = [
   { to: "/dashboard", label: "Dashboard", icon: SquaresFour },
+  { to: "/contacts", label: "Contacts", icon: AddressBook },
+  { to: "/invoices", label: "Invoices", icon: Receipt },
   { to: "/accounts", label: "Chart of Accounts", icon: ListBullets },
   { to: "/journals", label: "Journal Entries", icon: BookOpen },
+  { to: "/trial-balance", label: "Trial Balance", icon: ChartPieSlice },
+  { to: "/team", label: "Team & Access", icon: UsersThree },
 ];
 
 export function Layout({ children }) {
