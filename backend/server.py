@@ -176,6 +176,7 @@ async def list_entities(user: dict = Depends(current_user)):
         e["role"] = role_map.get(e["id"])
         e["has_logo"] = bool(e.get("logo_path"))
         e["logo_version"] = e.get("logo_updated_at", "")
+        e["brand_color"] = e.get("brand_color") or "#002FA7"
     order = {name: i for i, name in enumerate([x["name"] for x in HAPO_ENTITIES])}
     entities.sort(key=lambda e: order.get(e["name"], 99))
     return entities
@@ -257,9 +258,23 @@ async def get_entity_logo(entity_id: str, request: Request, auth: Optional[str] 
     return Response(content=data, media_type=entity.get("logo_content_type", ct))
 
 
+class BrandColorInput(BaseModel):
+    brand_color: str
+
+
+@api.put("/entities/{entity_id}/brand-color")
+async def set_brand_color(entity_id: str, body: BrandColorInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    c = body.brand_color.strip()
+    import re as _re
+    if not _re.match(r"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$", c):
+        raise HTTPException(status_code=400, detail="Brand colour must be a hex value like #002FA7")
+    await db.entities.update_one({"id": entity_id}, {"$set": {"brand_color": c}})
+    return {"ok": True, "brand_color": c}
+
+
 @api.get("/branding")
 async def branding():
-    """Public: landing-page branding (Hapo Group holding logo)."""
     holding = await db.entities.find_one({"entity_type": "holding"})
     return {
         "name": holding["name"] if holding else "Hapo Group",
@@ -540,7 +555,7 @@ async def export_accounts(entity_id: str, format: str = Query("pdf"), user: dict
         f"Chart of Accounts", _entity_name(entity),
         ["Code", "Name", "Type", "Subtype", "Active"],
         [[a["code"], a["name"], a["account_type"].title(), a.get("account_subtype", "") or "", "Yes" if a["is_active"] else "No"] for a in accounts],
-        filename=f"chart_of_accounts_{entity['name']}",
+        filename=f"chart_of_accounts_{entity['name']}", entity=entity,
     )
 
 
@@ -570,8 +585,33 @@ async def export_journal(entity_id: str, format: str = Query("pdf"), date_from: 
     return _pdf_response(
         "Journal Entries", _entity_name(entity),
         ["Date", "Reference", "Narration", "Status", "Debit (R)", "Credit (R)"], rows,
-        filename=f"journal_entries_{entity['name']}",
+        filename=f"journal_entries_{entity['name']}", entity=entity,
     )
+
+
+def _brand_color(entity):
+    c = (entity or {}).get("brand_color") or "#002FA7"
+    if not (isinstance(c, str) and c.startswith("#") and len(c) in (4, 7)):
+        c = "#002FA7"
+    return c
+
+
+def _entity_logo_flowable(entity, max_w_mm=40, max_h_mm=18):
+    if not entity or not entity.get("logo_path"):
+        return None
+    try:
+        from reportlab.platypus import Image as RLImage
+        from reportlab.lib.units import mm
+        from reportlab.lib.utils import ImageReader
+        data, ct = get_object(entity["logo_path"])
+        if "svg" in (ct or ""):
+            return None
+        ir = ImageReader(io.BytesIO(data))
+        iw, ih = ir.getSize()
+        ratio = min((max_w_mm * mm) / iw, (max_h_mm * mm) / ih)
+        return RLImage(io.BytesIO(data), width=iw * ratio, height=ih * ratio)
+    except Exception:
+        return None
 
 
 def _excel_response(filename, headers, rows):
@@ -598,28 +638,33 @@ def _excel_response(filename, headers, rows):
     )
 
 
-def _pdf_response(title, subtitle, headers, rows, filename="export"):
+def _pdf_response(title, subtitle, headers, rows, filename="export", entity=None):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
+    brand = colors.HexColor(_brand_color(entity))
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), topMargin=18 * mm, bottomMargin=15 * mm,
                             leftMargin=15 * mm, rightMargin=15 * mm)
     styles = getSampleStyleSheet()
-    h = ParagraphStyle("h", parent=styles["Title"], fontSize=18, textColor=colors.HexColor("#09090B"))
+    h = ParagraphStyle("h", parent=styles["Title"], fontSize=18, textColor=brand, alignment=0)
     sub = ParagraphStyle("sub", parent=styles["Normal"], fontSize=10, textColor=colors.HexColor("#52525B"))
-    elements = [
-        Paragraph(f"Hapo Group — {title}", h),
-        Paragraph(f"{subtitle} &nbsp;•&nbsp; Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}", sub),
-        Spacer(1, 8 * mm),
-    ]
+    heading = Paragraph(f"{(entity or {}).get('name', 'Hapo Group')} — {title}", h)
+    subline = Paragraph(f"{subtitle} &nbsp;•&nbsp; Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}", sub)
+    logo = _entity_logo_flowable(entity)
+    if logo:
+        head = Table([[logo, [heading, subline]]], colWidths=[44 * mm, None])
+        head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
+        elements = [head, Spacer(1, 8 * mm)]
+    else:
+        elements = [heading, subline, Spacer(1, 8 * mm)]
     data = [headers] + (rows if rows else [["No data"] + [""] * (len(headers) - 1)])
     table = Table(data, repeatRows=1)
     table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#002FA7")),
+        ("BACKGROUND", (0, 0), (-1, 0), brand),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
@@ -984,17 +1029,19 @@ def _invoice_pdf(entity, contact, inv):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=18 * mm, bottomMargin=15 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
     styles = getSampleStyleSheet()
-    klein = colors.HexColor("#002FA7")
+    klein = colors.HexColor(_brand_color(entity))
     title = ParagraphStyle("t", parent=styles["Title"], fontSize=26, textColor=klein, alignment=2)
     company = ParagraphStyle("c", parent=styles["Normal"], fontSize=13, textColor=colors.HexColor("#09090B"), leading=16)
     small = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#52525B"), leading=13)
     bold = ParagraphStyle("b", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#09090B"), leading=13)
 
+    logo = _entity_logo_flowable(entity, max_w_mm=45, max_h_mm=22)
+    left_cell = [logo, Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company)] if logo else Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company)
     header = Table([[
-        Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company),
+        left_cell,
         Paragraph("TAX INVOICE", title),
     ]], colWidths=[95 * mm, 75 * mm])
-    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
 
     meta = Table([
         [Paragraph("<b>Bill To</b>", bold), Paragraph("<b>Invoice #</b>", bold), Paragraph(inv["invoice_number"], small)],
@@ -1086,7 +1133,7 @@ async def trial_balance_export(entity_id: str, format: str = Query("pdf"), as_of
     sub = f"{entity['name']} · As of {as_of or 'today'}"
     if format == "excel":
         return _excel_response(f"trial_balance_{entity['name']}", headers, body_rows)
-    return _pdf_response("Trial Balance", sub, headers, body_rows, filename=f"trial_balance_{entity['name']}")
+    return _pdf_response("Trial Balance", sub, headers, body_rows, filename=f"trial_balance_{entity['name']}", entity=entity)
 
 
 # ------------------------- COA CSV Import -------------------------
@@ -1500,7 +1547,7 @@ async def pl_export(entity_id: str, format: str = Query("pdf"), date_from: Optio
     sub = f"{entity['name']} · {date_from or 'start'} to {date_to or 'today'}"
     if format == "excel":
         return _excel_response(f"profit_loss_{entity['name']}", ["Account", "Amount (R)"], rows)
-    return _pdf_response("Profit & Loss", sub, ["Account", "Amount (R)"], rows, filename=f"profit_loss_{entity['name']}")
+    return _pdf_response("Profit & Loss", sub, ["Account", "Amount (R)"], rows, filename=f"profit_loss_{entity['name']}", entity=entity)
 
 
 @api.get("/entities/{entity_id}/reports/balance-sheet/export")
@@ -1517,7 +1564,7 @@ async def bs_export(entity_id: str, format: str = Query("pdf"), as_of: Optional[
     sub = f"{entity['name']} · As of {as_of or 'today'}"
     if format == "excel":
         return _excel_response(f"balance_sheet_{entity['name']}", ["Line", "Amount (R)"], rows)
-    return _pdf_response("Balance Sheet", sub, ["Line", "Amount (R)"], rows, filename=f"balance_sheet_{entity['name']}")
+    return _pdf_response("Balance Sheet", sub, ["Line", "Amount (R)"], rows, filename=f"balance_sheet_{entity['name']}", entity=entity)
 
 
 async def _aging(entity_id: str, collection, statuses, as_of: Optional[str]):
@@ -1592,7 +1639,7 @@ def _aging_export(entity, title, rows, totals, format, who):
                  f"{totals['d90']:,.2f}", f"{totals['d90plus']:,.2f}", f"{totals['total']:,.2f}"])
     if format == "excel":
         return _excel_response(f"{title.lower().replace(' ', '_')}_{entity['name']}", headers, body)
-    return _pdf_response(title, entity["name"], headers, body, filename=f"{title.lower().replace(' ', '_')}_{entity['name']}")
+    return _pdf_response(title, entity["name"], headers, body, filename=f"{title.lower().replace(' ', '_')}_{entity['name']}", entity=entity)
 
 
 # ------------------------- Group Consolidation -------------------------
@@ -1682,6 +1729,341 @@ async def consolidated_bs(entity_id: str, as_of: Optional[str] = None, user: dic
         "liability_totals": {**col_totals(liab), "total": money(sum(r["total"] for r in liab))},
         "equity_totals": {**col_totals(equity), "total": money(sum(r["total"] for r in equity))},
     }
+
+
+# ===========================================================================
+# STAGE 3 — Banking & Reconciliation + Stage 6 Cash Flow
+# ===========================================================================
+
+class BankAccountInput(BaseModel):
+    name: str
+    account_number: Optional[str] = ""
+    currency: str = "ZAR"
+    gl_account_id: str
+
+
+class BankTxnRow(BaseModel):
+    date: str
+    description: Optional[str] = ""
+    amount: float  # signed: positive = money in, negative = money out
+    direction: Optional[str] = None
+
+
+class BankImportInput(BaseModel):
+    rows: List[BankTxnRow]
+
+
+class MatchInput(BaseModel):
+    journal_entry_id: str
+
+
+class CategorizeInput(BaseModel):
+    account_id: str
+    description: Optional[str] = ""
+
+
+async def _bank_balance(bank_account_id: str) -> float:
+    txns = await db.bank_transactions.find({"bank_account_id": bank_account_id}, {"_id": 0}).to_list(20000)
+    return money(sum((t["amount"] if t["direction"] == "in" else -t["amount"]) for t in txns))
+
+
+@api.get("/entities/{entity_id}/bank-accounts")
+async def list_bank_accounts(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    accts = await db.bank_accounts.find({"entity_id": entity_id}, {"_id": 0}).to_list(200)
+    gl = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    for a in accts:
+        a["current_balance"] = await _bank_balance(a["id"])
+        a["gl_account_code"] = gl.get(a["gl_account_id"], {}).get("code")
+        a["gl_account_name"] = gl.get(a["gl_account_id"], {}).get("name")
+        a["unreconciled_count"] = await db.bank_transactions.count_documents({"bank_account_id": a["id"], "status": "unreconciled"})
+    accts.sort(key=lambda a: a["name"].lower())
+    return accts
+
+
+@api.post("/entities/{entity_id}/bank-accounts")
+async def create_bank_account(entity_id: str, body: BankAccountInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    gl = await db.chart_of_accounts.find_one({"id": body.gl_account_id, "entity_id": entity_id})
+    if not gl:
+        raise HTTPException(status_code=400, detail="Invalid GL account")
+    if (gl.get("account_subtype") or "") not in ("bank", "cash"):
+        raise HTTPException(status_code=400, detail="Linked GL account must be a bank or cash account")
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, **body.model_dump(), "current_balance": 0.0,
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.bank_accounts.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/entities/{entity_id}/bank-accounts/{bank_id}")
+async def update_bank_account(entity_id: str, bank_id: str, body: BankAccountInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.bank_accounts.update_one({"id": bank_id, "entity_id": entity_id}, {"$set": body.model_dump()})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Bank account not found")
+    return await db.bank_accounts.find_one({"id": bank_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/bank-accounts/{bank_id}")
+async def delete_bank_account(entity_id: str, bank_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    await db.bank_transactions.delete_many({"bank_account_id": bank_id})
+    r = await db.bank_accounts.delete_one({"id": bank_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Bank account not found")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/bank-accounts/{bank_id}/import")
+async def import_bank_transactions(entity_id: str, bank_id: str, body: BankImportInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
+    if not ba:
+        raise HTTPException(status_code=404, detail="Bank account not found")
+    created = 0
+    docs = []
+    for row in body.rows:
+        direction = row.direction or ("in" if row.amount >= 0 else "out")
+        amount = money(abs(row.amount))
+        if amount == 0:
+            continue
+        docs.append({
+            "id": str(uuid.uuid4()), "bank_account_id": bank_id, "entity_id": entity_id,
+            "date": row.date, "description": row.description or "", "amount": amount,
+            "direction": direction, "status": "unreconciled", "matched_journal_entry_id": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        created += 1
+    if docs:
+        await db.bank_transactions.insert_many(docs)
+    return {"imported": created}
+
+
+@api.get("/entities/{entity_id}/bank-accounts/{bank_id}/transactions")
+async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"bank_account_id": bank_id, "entity_id": entity_id}
+    if status and status != "all":
+        q["status"] = status
+    txns = await db.bank_transactions.find(q, {"_id": 0}).to_list(20000)
+    je_map = {}
+    matched_ids = [t["matched_journal_entry_id"] for t in txns if t.get("matched_journal_entry_id")]
+    if matched_ids:
+        for je in await db.journal_entries.find({"id": {"$in": matched_ids}}, {"_id": 0}).to_list(20000):
+            je_map[je["id"]] = je.get("reference")
+    for t in txns:
+        t["matched_reference"] = je_map.get(t.get("matched_journal_entry_id"))
+    txns.sort(key=lambda t: t["date"], reverse=True)
+    return txns
+
+
+@api.get("/entities/{entity_id}/bank-transactions/{txn_id}/suggestions")
+async def match_suggestions(entity_id: str, txn_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    txn = await db.bank_transactions.find_one({"id": txn_id, "entity_id": entity_id})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    ba = await db.bank_accounts.find_one({"id": txn["bank_account_id"]})
+    gl_id = ba["gl_account_id"]
+    used = await db.bank_transactions.find({"bank_account_id": ba["id"], "matched_journal_entry_id": {"$ne": None}}, {"matched_journal_entry_id": 1}).to_list(20000)
+    used_ids = {u["matched_journal_entry_id"] for u in used}
+    entries = await db.journal_entries.find({"entity_id": entity_id, "status": "posted", "lines.account_id": gl_id}, {"_id": 0}).to_list(20000)
+    out = []
+    for e in entries:
+        if e["id"] in used_ids:
+            continue
+        for l in e["lines"]:
+            if l["account_id"] != gl_id:
+                continue
+            val = l["debit"] if txn["direction"] == "in" else l["credit"]
+            if abs(val - txn["amount"]) < 0.01:
+                out.append({"journal_entry_id": e["id"], "reference": e.get("reference"), "date": e["date"],
+                            "narration": e.get("narration"), "source_type": e.get("source_type"), "amount": txn["amount"]})
+                break
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out
+
+
+@api.post("/entities/{entity_id}/bank-transactions/{txn_id}/match")
+async def match_transaction(entity_id: str, txn_id: str, body: MatchInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    txn = await db.bank_transactions.find_one({"id": txn_id, "entity_id": entity_id})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    je = await db.journal_entries.find_one({"id": body.journal_entry_id, "entity_id": entity_id})
+    if not je:
+        raise HTTPException(status_code=400, detail="Invalid journal entry")
+    ba = await db.bank_accounts.find_one({"id": txn["bank_account_id"]})
+    gl_id = ba["gl_account_id"]
+    line = next((l for l in je["lines"] if l["account_id"] == gl_id), None)
+    if not line:
+        raise HTTPException(status_code=400, detail="That entry does not affect this bank account")
+    val = line["debit"] if txn["direction"] == "in" else line["credit"]
+    if abs(val - txn["amount"]) >= 0.01:
+        raise HTTPException(status_code=400, detail="Entry amount does not match this transaction")
+    dup = await db.bank_transactions.find_one({"bank_account_id": ba["id"], "matched_journal_entry_id": body.journal_entry_id, "id": {"$ne": txn_id}})
+    if dup:
+        raise HTTPException(status_code=400, detail="That entry is already matched to another transaction")
+    await db.bank_transactions.update_one({"id": txn_id}, {"$set": {"status": "matched", "matched_journal_entry_id": body.journal_entry_id}})
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/bank-transactions/{txn_id}/unmatch")
+async def unmatch_transaction(entity_id: str, txn_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await db.bank_transactions.update_one({"id": txn_id, "entity_id": entity_id}, {"$set": {"status": "unreconciled", "matched_journal_entry_id": None}})
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/bank-transactions/{txn_id}/categorize")
+async def categorize_transaction(entity_id: str, txn_id: str, body: CategorizeInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    txn = await db.bank_transactions.find_one({"id": txn_id, "entity_id": entity_id})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    ba = await db.bank_accounts.find_one({"id": txn["bank_account_id"]})
+    bank_gl = await db.chart_of_accounts.find_one({"id": ba["gl_account_id"], "entity_id": entity_id})
+    contra = await db.chart_of_accounts.find_one({"id": body.account_id, "entity_id": entity_id})
+    if not contra or not bank_gl:
+        raise HTTPException(status_code=400, detail="Invalid category account")
+    amount = money(txn["amount"])
+    desc = body.description or txn["description"] or "Bank transaction"
+    if txn["direction"] == "in":
+        lines = [(bank_gl, amount, 0.0), (contra, 0.0, amount)]
+    else:
+        lines = [(contra, amount, 0.0), (bank_gl, 0.0, amount)]
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": txn["date"],
+        "reference": await _next_number(entity_id, db.journal_entries, "BNK"),
+        "narration": desc, "source_type": "bank", "source_id": txn["id"],
+        "created_by": user["id"], "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": amount, "total_credit": amount,
+        "lines": [{"id": str(uuid.uuid4()), "account_id": a["id"], "account_code": a["code"], "account_name": a["name"],
+                   "debit": d, "credit": c, "description": desc, "contact_id": None, "tracking_category_id": None} for (a, d, c) in lines],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    await db.bank_transactions.update_one({"id": txn_id}, {"$set": {"status": "matched", "matched_journal_entry_id": je["id"]}})
+    return {"ok": True, "journal_entry_id": je["id"]}
+
+
+# ------------------------- Cash Flow Statement -------------------------
+def _classify_activity(account):
+    t = account.get("account_type")
+    sub = (account.get("account_subtype") or "").lower()
+    name = (account.get("name") or "").lower()
+    if t in ("revenue", "expense"):
+        return "operating"
+    if t == "asset":
+        return "investing" if "fixed" in sub else "operating"
+    if t == "liability":
+        if "non_current" in sub or "loan" in name:
+            return "financing"
+        return "operating"
+    if t == "equity":
+        return "financing"
+    return "operating"
+
+
+async def _cash_flow(entity_id: str, date_from: Optional[str], date_to: Optional[str]):
+    accounts = await db.chart_of_accounts.find({"entity_id": entity_id}, {"_id": 0}).to_list(1000)
+    acc = {a["id"]: a for a in accounts}
+    cash_ids = {a["id"] for a in accounts if (a.get("account_subtype") or "") in ("bank", "cash")}
+
+    async def cash_net(dfrom, dto):
+        q = {"entity_id": entity_id, "status": "posted"}
+        if dfrom or dto:
+            q["date"] = {}
+            if dfrom:
+                q["date"]["$gte"] = dfrom
+            if dto:
+                q["date"]["$lte"] = dto
+        entries = await db.journal_entries.find(q, {"_id": 0}).to_list(30000)
+        return entries
+
+    opening = 0.0
+    if date_from:
+        for e in await cash_net(None, None):
+            if e["date"] < date_from:
+                for l in e["lines"]:
+                    if l["account_id"] in cash_ids:
+                        opening += l["debit"] - l["credit"]
+    opening = money(opening)
+
+    buckets = {"operating": {}, "investing": {}, "financing": {}}
+    period = await cash_net(date_from, date_to)
+    for e in period:
+        touches_cash = any(l["account_id"] in cash_ids for l in e["lines"])
+        if not touches_cash:
+            continue
+        for l in e["lines"]:
+            if l["account_id"] in cash_ids:
+                continue
+            a = acc.get(l["account_id"])
+            if not a:
+                continue
+            activity = _classify_activity(a)
+            amt = l["credit"] - l["debit"]
+            b = buckets[activity].setdefault(a["code"], {"code": a["code"], "name": a["name"], "amount": 0.0})
+            b["amount"] = money(b["amount"] + amt)
+
+    def section(key):
+        items = [v for v in buckets[key].values() if v["amount"] != 0]
+        items.sort(key=lambda x: x["code"])
+        return items, money(sum(v["amount"] for v in items))
+
+    op_items, op_total = section("operating")
+    inv_items, inv_total = section("investing")
+    fin_items, fin_total = section("financing")
+    net_change = money(op_total + inv_total + fin_total)
+    return {
+        "opening": opening, "closing": money(opening + net_change), "net_change": net_change,
+        "operating": {"items": op_items, "total": op_total},
+        "investing": {"items": inv_items, "total": inv_total},
+        "financing": {"items": fin_items, "total": fin_total},
+    }
+
+
+@api.get("/entities/{entity_id}/reports/cash-flow")
+async def cash_flow(entity_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _cash_flow(entity_id, date_from, date_to)
+
+
+@api.get("/entities/{entity_id}/reports/cash-flow/export")
+async def cash_flow_export(entity_id: str, format: str = Query("pdf"), date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    d = await _cash_flow(entity_id, date_from, date_to)
+    rows = [["Opening Cash", f"{d['opening']:,.2f}"], ["", ""]]
+    for key, label in [("operating", "OPERATING ACTIVITIES"), ("investing", "INVESTING ACTIVITIES"), ("financing", "FINANCING ACTIVITIES")]:
+        rows.append([label, ""])
+        rows += [[f"  {i['code']} {i['name']}", f"{i['amount']:,.2f}"] for i in d[key]["items"]]
+        rows.append([f"Net {label.title()}", f"{d[key]['total']:,.2f}"])
+        rows.append(["", ""])
+    rows += [["NET CHANGE IN CASH", f"{d['net_change']:,.2f}"], ["Closing Cash", f"{d['closing']:,.2f}"]]
+    sub = f"{entity['name']} · {date_from or 'start'} to {date_to or 'today'}"
+    if format == "excel":
+        return _excel_response(f"cash_flow_{entity['name']}", ["Line", "Amount (R)"], rows)
+    return _pdf_response("Cash Flow Statement", sub, ["Line", "Amount (R)"], rows, filename=f"cash_flow_{entity['name']}", entity=entity)
+
+
+@api.get("/entities/{entity_id}/consolidation/cash-flow")
+async def consolidated_cash_flow(entity_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await _require_group(user, entity_id)
+    subs = await _subsidiaries()
+    out = []
+    totals = {"operating": 0.0, "investing": 0.0, "financing": 0.0, "net_change": 0.0, "opening": 0.0, "closing": 0.0}
+    for s in subs:
+        d = await _cash_flow(s["id"], date_from, date_to)
+        row = {"entity_id": s["id"], "name": s["name"], "operating": d["operating"]["total"],
+               "investing": d["investing"]["total"], "financing": d["financing"]["total"],
+               "net_change": d["net_change"], "opening": d["opening"], "closing": d["closing"]}
+        out.append(row)
+        for k in totals:
+            totals[k] = money(totals[k] + row[k])
+    return {"subsidiaries": out, "totals": totals}
 
 
 @api.get("/")

@@ -66,6 +66,11 @@ export function AuthProvider({ children }) {
 
   const activeEntity = entities.find((e) => e.id === activeEntityId) || null;
 
+  useEffect(() => {
+    const brand = activeEntity?.brand_color || "#002FA7";
+    document.documentElement.style.setProperty("--brand", brand);
+  }, [activeEntity]);
+
   return (
     <AuthContext.Provider
       value={{ user, entities, activeEntity, activeEntityId, login, register, logout, switchEntity, loadEntities }}

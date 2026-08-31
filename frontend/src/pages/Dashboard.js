@@ -39,7 +39,7 @@ export default function Dashboard() {
 
   const chartData = summary
     ? [
-        { name: "Assets", v: summary.total_assets, c: "#002FA7" },
+        { name: "Assets", v: summary.total_assets, c: "var(--brand)" },
         { name: "Liabilities", v: summary.total_liabilities, c: "#52525B" },
         { name: "Equity", v: summary.total_equity, c: "#A1A1AA" },
         { name: "Revenue", v: summary.total_revenue, c: "#009951" },
@@ -60,7 +60,8 @@ export default function Dashboard() {
         <Link
           to="/journals/new"
           data-testid="dashboard-new-journal"
-          className="bg-[#002FA7] hover:bg-[#00227A] text-white text-sm font-semibold px-4 py-2.5 flex items-center gap-2 transition-colors duration-150"
+          className="text-white text-sm font-semibold px-4 py-2.5 flex items-center gap-2 transition-opacity duration-150 hover:opacity-90"
+          style={{ background: "var(--brand)" }}
         >
           New Journal Entry <ArrowUpRight size={16} weight="bold" />
         </Link>

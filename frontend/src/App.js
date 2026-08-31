@@ -19,6 +19,8 @@ import BalanceSheet from "@/pages/BalanceSheet";
 import { AgedReceivables, AgedPayables } from "@/pages/AgedReport";
 import Consolidation from "@/pages/Consolidation";
 import Settings from "@/pages/Settings";
+import Banking from "@/pages/Banking";
+import CashFlow from "@/pages/CashFlow";
 import { Toaster } from "@/components/ui/sonner";
 
 function Loading() {
@@ -64,6 +66,8 @@ function App() {
             <Route path="/balance-sheet" element={<Protected><BalanceSheet /></Protected>} />
             <Route path="/aged-receivables" element={<Protected><AgedReceivables /></Protected>} />
             <Route path="/aged-payables" element={<Protected><AgedPayables /></Protected>} />
+            <Route path="/cash-flow" element={<Protected><CashFlow /></Protected>} />
+            <Route path="/banking" element={<Protected><Banking /></Protected>} />
             <Route path="/bills" element={<Protected><Bills /></Protected>} />
             <Route path="/bills/new" element={<Protected><BillEditor /></Protected>} />
             <Route path="/bills/:id" element={<Protected><BillEditor /></Protected>} />

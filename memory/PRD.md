@@ -57,6 +57,13 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - Settings page at `/settings` (Admin > Company Branding).
 
 ### Remaining (P1/P2)
+### Stage 3 Banking + Branded docs + Cash Flow ✅ (tested 100%, 28/28)
+- **Branded PDFs**: invoice + all report PDFs embed each entity's logo and use its brand colour for headers/tables.
+- **Brand colours**: per-entity accent colour (Settings > Company Branding) themes the UI (via `--brand` CSS var: top mark, accent bar, dashboard, buttons) and PDF documents. Endpoint `PUT /api/entities/{id}/brand-color` (regex-validated hex).
+- **Bank Reconciliation**: bank accounts CRUD (linked to a bank/cash GL), CSV import of transactions, suggested matches to posted journal entries (validated to touch the bank GL with matching amount/side), match/unmatch, and categorise (creates a balanced `source_type=bank` journal).
+- **Cash Flow Statement**: per-entity (operating/investing/financing, opening→closing) with PDF/Excel export, plus a Consolidated Cash Flow tab on the Group entity.
+
+### Still remaining (P2)
 - Stage 3: Bank accounts CRUD, CSV bank import, reconciliation.
 - Stage 5: Recurring invoices/bills, multi-currency, bank feed rules, quotes→invoice, fixed assets, inventory.
 - Stage 6: Intercompany elimination workflow, currency translation, consolidated cash flow, minority interest.

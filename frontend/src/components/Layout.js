@@ -19,6 +19,7 @@ import {
   ClockCounterClockwise,
   Bank,
   ImageSquare,
+  ArrowsDownUp,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
@@ -30,6 +31,9 @@ const NAV_SECTIONS = [
   { label: "Purchases", items: [
     { to: "/bills", label: "Bills", icon: ReceiptX },
   ] },
+  { label: "Banking", items: [
+    { to: "/banking", label: "Bank & Reconcile", icon: Bank },
+  ] },
   { label: "Ledger", items: [
     { to: "/accounts", label: "Chart of Accounts", icon: ListBullets },
     { to: "/journals", label: "Journal Entries", icon: BookOpen },
@@ -38,6 +42,7 @@ const NAV_SECTIONS = [
     { to: "/trial-balance", label: "Trial Balance", icon: ChartPieSlice },
     { to: "/profit-loss", label: "Profit & Loss", icon: TrendUp },
     { to: "/balance-sheet", label: "Balance Sheet", icon: Scales },
+    { to: "/cash-flow", label: "Cash Flow", icon: ArrowsDownUp },
     { to: "/aged-receivables", label: "Aged Receivables", icon: ClockCounterClockwise },
     { to: "/aged-payables", label: "Aged Payables", icon: ClockCounterClockwise },
   ] },
@@ -65,7 +70,7 @@ export function Layout({ children }) {
       <header className="sticky top-0 z-40 bg-white border-b border-[#E4E4E7]">
         <div className="flex items-center h-16 px-6 gap-6">
           <Link to="/dashboard" className="flex items-center gap-2 shrink-0" data-testid="brand-logo">
-            <div className="w-8 h-8 bg-[#002FA7] flex items-center justify-center">
+            <div className="w-8 h-8 flex items-center justify-center" style={{ background: "var(--brand)" }}>
               <Buildings size={20} weight="bold" color="#fff" />
             </div>
             <span className="font-chivo font-black text-lg tracking-tighter">HAPO</span>
@@ -164,7 +169,10 @@ export function Layout({ children }) {
           )}
         </aside>
 
-        <main className="flex-1 min-w-0">{children}</main>
+        <main className="flex-1 min-w-0">
+          <div className="h-1" style={{ background: "var(--brand)" }} data-testid="brand-accent-bar" />
+          {children}
+        </main>
       </div>
     </div>
   );

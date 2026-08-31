@@ -1,0 +1,41 @@
+{
+  "summary": "Stage 4 (Brand colour, Branded PDFs, Bank/Reconciliation, Cash Flow) — 28/28 backend pytest tests PASS and full frontend flow verified. Backend covers: PUT /brand-color (valid hex incl. #abc, rejects 'purple'), entity list exposes brand_color; %PDF header returned by trial-balance, P&L, balance-sheet, cash-flow and invoice PDFs (aged AR was 404 when no data); bank accounts CRUD (create/list/update/invalid-GL/delete), CSV import (2 rows), transactions listing with unreconciled_count/current_balance/gl_account_code, /suggestions returns list, /categorize creates a balanced posted JE (source_type='bank', Dr expense/Cr bank for money out), /unmatch reverts, /match to a manual JE succeeds and appears in /suggestions first; cash-flow per-entity returns opening+net_change==closing invariant and Excel export starts with PK zip magic; consolidated cash-flow on holding returns subs+totals with sum invariant and returns 400 on non-holding entity; RBAC: viewer 403 on both brand-color and bank-account create. Frontend Playwright: login OK; Settings -> preset #B91C1C click updates --brand CSS var and swatch, reset works; Banking page loads, add-bank-modal creates a linked account; Reconcile view opens; CSV file upload via hidden bank-csv-input creates txn rows; ReconcilePanel opens, categorize tab lists 36 accounts, submits and closes; Cash Flow page renders cf-opening=R 0,00 / cf-closing=-R 12 500,00; Consolidation -> Consolidated Cash Flow tab renders 6 subsidiary rows + GROUP TOTAL (-R 12 500,00) with brand-accent styling.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/entities/{id}/reports/aged-receivables/export", "issue": "Returns 404 when no receivables exist (other report exports return an empty PDF). Consider always returning a valid empty-state PDF for consistency."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Banking > AddBankModal", "issues": ["React hydration warning: <span> cannot be a child of <option> in bank-gl-select. Caused by the editor's x-source visual-editor injection; harmless in runtime but pollutes console. Optionally wrap option contents in a plain string via template literal instead of {a.code} — {a.name} across two nodes."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_stage4.py",
+    "/app/test_reports/pytest/stage4_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now ~2165 lines — long overdue for modular split (banking, cashflow, brand, pdfs). Increases regression risk with each stage.",
+    "match_transaction (POST /bank-transactions/{txn_id}/match) never validates that the target JE actually touches the bank's GL account or that the JE side/amount matches the txn direction/amount; a user could match any posted JE. Consider validating (a) JE contains a line for ba.gl_account_id, and (b) that line's debit==amount for 'in' or credit==amount for 'out'.",
+    "match_transaction does not check that the target JE isn't already matched to another bank transaction; unique-index / dedup guard on matched_journal_entry_id would help.",
+    "_cash_flow: opening balance loop scans ALL entries again with cash_net(None,None) then filters date < date_from in Python. For accounts with many entries this is O(N). Use a Mongo aggregation with $match: {date: {$lt: date_from}} + $unwind lines.",
+    "categorize_transaction: reference generator awaits _next_number per call inside a transaction insertion — concurrent categorises could race and produce duplicate references. Consider a Mongo findAndModify counter.",
+    "BankAccountInput accepts arbitrary gl_account_id without checking account_subtype is bank/cash (frontend filters, backend does not). A user could link a revenue account as a 'bank account'.",
+    "delete_bank_account cascades bank_transactions but leaves any journal_entries created via categorize (source_type='bank', source_id=txn.id) orphaned. Consider soft-marking or documenting.",
+    "PUT /brand-color validates only #RGB or #RRGGBB length — no hex-char check; '#zzzzzz' would pass. Regex '^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$' would tighten.",
+    "Consolidated cash-flow totals include summing 'opening' across subsidiaries — semantically fine for aggregation, but 'closing' aggregates too; verify this is what the user wants (matches implemented behaviour)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_stage4.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 (owner on all 7 entities). Test creates a transient TEST_viewer_* self-registered user for RBAC checks.",
+  "seed_data_creation": "Backend test creates TEST_Bank_* on Hapo Electronics with 2 imported txns then cleans up. Frontend test created TEST_UI_Bank + txns and 1 categorized JE (source_type='bank'); bank account has been deleted post-run but the JE remains (see review comment on orphaned JEs after delete).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 4 Stage 4 features working. Regression file: /app/backend/tests/test_stage4.py (28 tests). To run serially under existing pytest.ini's -n 2 loadscope, ALL banking+reconciliation tests are grouped into class TestBanking so they land on one xdist worker. TEST_ bank accounts are cleaned inside test_z_cleanup. Categorization JE has source_type='bank' and is not deleted on bank-account delete."
+}

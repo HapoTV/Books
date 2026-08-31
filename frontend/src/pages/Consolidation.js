@@ -4,7 +4,7 @@ import client, { zar } from "../api";
 import { Bank, Buildings, Warning, ChartBar } from "@phosphor-icons/react";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell, Tooltip } from "recharts";
 
-const TABS = [["summary", "Group Summary"], ["pl", "Consolidated P&L"], ["bs", "Consolidated Balance Sheet"]];
+const TABS = [["summary", "Group Summary"], ["pl", "Consolidated P&L"], ["bs", "Consolidated Balance Sheet"], ["cf", "Consolidated Cash Flow"]];
 const YEAR_START = new Date(new Date().getFullYear(), 0, 1).toISOString().slice(0, 10);
 
 export default function Consolidation() {
@@ -15,6 +15,7 @@ export default function Consolidation() {
   const [summary, setSummary] = useState(null);
   const [pl, setPl] = useState(null);
   const [bs, setBs] = useState(null);
+  const [cf, setCf] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -25,6 +26,7 @@ export default function Consolidation() {
       .then((r) => setSummary(r.data)).catch((e) => setError(e.response?.data?.detail || "Access denied"));
     client.get(`/entities/${gid}/consolidation/profit-loss`, { params: { as_of: asOf, date_from: YEAR_START } }).then((r) => setPl(r.data));
     client.get(`/entities/${gid}/consolidation/balance-sheet`, { params: { as_of: asOf } }).then((r) => setBs(r.data));
+    client.get(`/entities/${gid}/consolidation/cash-flow`, { params: { date_from: YEAR_START, date_to: asOf } }).then((r) => setCf(r.data));
   }, [group, asOf]);
 
   if (!group) return <div className="p-8"><Msg>Group consolidation is only available if you have access to the Hapo Group holding entity.</Msg></div>;
@@ -112,6 +114,41 @@ export default function Consolidation() {
 
       {tab === "pl" && pl && <ConsolTable data={pl} sections={[["Revenue", pl.revenue, pl.revenue_totals], ["Expenses", pl.expense, pl.expense_totals]]} />}
       {tab === "bs" && bs && <ConsolTable data={bs} sections={[["Assets", bs.assets, bs.asset_totals], ["Liabilities", bs.liabilities, bs.liability_totals], ["Equity", bs.equity, bs.equity_totals]]} />}
+      {tab === "cf" && cf && (
+        <div className="bg-white border border-[#E4E4E7] overflow-x-auto" data-testid="consol-cash-flow">
+          <table className="w-full min-w-[820px]">
+            <thead>
+              <tr className="border-b border-[#E4E4E7]">
+                {["Subsidiary", "Operating", "Investing", "Financing", "Net Change", "Closing Cash"].map((h, i) => (
+                  <th key={h} className={`px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] ${i === 0 ? "text-left" : "text-right"}`}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {cf.subsidiaries.map((s) => (
+                <tr key={s.entity_id} className="border-b border-[#F4F4F5] hover:bg-[#F8F9FA] transition-colors duration-150">
+                  <td className="px-4 py-2.5 text-sm font-medium">{s.name}</td>
+                  <td className="px-4 py-2.5 text-sm text-right tabular">{zar(s.operating)}</td>
+                  <td className="px-4 py-2.5 text-sm text-right tabular">{zar(s.investing)}</td>
+                  <td className="px-4 py-2.5 text-sm text-right tabular">{zar(s.financing)}</td>
+                  <td className={`px-4 py-2.5 text-sm text-right tabular font-medium ${s.net_change >= 0 ? "text-[#009951]" : "text-[#E11D48]"}`}>{zar(s.net_change)}</td>
+                  <td className="px-4 py-2.5 text-sm text-right tabular">{zar(s.closing)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 font-chivo font-bold" style={{ borderColor: "var(--brand)" }}>
+                <td className="px-4 py-3 text-sm">GROUP TOTAL</td>
+                <td className="px-4 py-3 text-sm text-right tabular">{zar(cf.totals.operating)}</td>
+                <td className="px-4 py-3 text-sm text-right tabular">{zar(cf.totals.investing)}</td>
+                <td className="px-4 py-3 text-sm text-right tabular">{zar(cf.totals.financing)}</td>
+                <td className="px-4 py-3 text-sm text-right tabular" style={{ color: "var(--brand)" }}>{zar(cf.totals.net_change)}</td>
+                <td className="px-4 py-3 text-sm text-right tabular">{zar(cf.totals.closing)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
