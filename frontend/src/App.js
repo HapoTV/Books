@@ -12,6 +12,13 @@ import Invoices from "@/pages/Invoices";
 import InvoiceEditor from "@/pages/InvoiceEditor";
 import TrialBalance from "@/pages/TrialBalance";
 import Team from "@/pages/Team";
+import Bills from "@/pages/Bills";
+import BillEditor from "@/pages/BillEditor";
+import ProfitLoss from "@/pages/ProfitLoss";
+import BalanceSheet from "@/pages/BalanceSheet";
+import { AgedReceivables, AgedPayables } from "@/pages/AgedReport";
+import Consolidation from "@/pages/Consolidation";
+import Settings from "@/pages/Settings";
 import { Toaster } from "@/components/ui/sonner";
 
 function Loading() {
@@ -53,6 +60,15 @@ function App() {
             <Route path="/invoices/new" element={<Protected><InvoiceEditor /></Protected>} />
             <Route path="/invoices/:id" element={<Protected><InvoiceEditor /></Protected>} />
             <Route path="/trial-balance" element={<Protected><TrialBalance /></Protected>} />
+            <Route path="/profit-loss" element={<Protected><ProfitLoss /></Protected>} />
+            <Route path="/balance-sheet" element={<Protected><BalanceSheet /></Protected>} />
+            <Route path="/aged-receivables" element={<Protected><AgedReceivables /></Protected>} />
+            <Route path="/aged-payables" element={<Protected><AgedPayables /></Protected>} />
+            <Route path="/bills" element={<Protected><Bills /></Protected>} />
+            <Route path="/bills/new" element={<Protected><BillEditor /></Protected>} />
+            <Route path="/bills/:id" element={<Protected><BillEditor /></Protected>} />
+            <Route path="/consolidation" element={<Protected><Consolidation /></Protected>} />
+            <Route path="/settings" element={<Protected><Settings /></Protected>} />
             <Route path="/team" element={<Protected><Team /></Protected>} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>

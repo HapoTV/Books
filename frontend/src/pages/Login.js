@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useNavigate } from "react-router-dom";
-import { formatApiErrorDetail } from "../api";
+import client, { formatApiErrorDetail, brandingLogoUrl } from "../api";
 import { Buildings, ArrowRight } from "@phosphor-icons/react";
 
 const BG =
@@ -16,6 +16,13 @@ export default function Login() {
   const [fullName, setFullName] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [branding, setBranding] = useState(null);
+
+  useEffect(() => {
+    client.get("/branding").then((r) => setBranding(r.data)).catch(() => {});
+  }, []);
+
+  const logoSrc = branding?.has_logo ? brandingLogoUrl(branding.logo_version) : null;
 
   const submit = async (e) => {
     e.preventDefault();
@@ -38,8 +45,8 @@ export default function Login() {
       <div className="relative hidden lg:flex flex-col justify-between p-12 bg-[#002FA7] overflow-hidden">
         <img src={BG} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 mix-blend-overlay" />
         <div className="relative flex items-center gap-3">
-          <div className="w-10 h-10 bg-white flex items-center justify-center">
-            <Buildings size={24} weight="bold" color="#002FA7" />
+          <div className="w-10 h-10 bg-white flex items-center justify-center overflow-hidden">
+            {logoSrc ? <img src={logoSrc} alt="Hapo Group" className="w-full h-full object-contain" data-testid="landing-logo" /> : <Buildings size={24} weight="bold" color="#002FA7" />}
           </div>
           <span className="font-chivo font-black text-2xl text-white tracking-tighter">HAPO GROUP</span>
         </div>
@@ -60,8 +67,8 @@ export default function Login() {
       <div className="flex items-center justify-center p-8 bg-[#F4F4F5]">
         <div className="w-full max-w-sm fade-up">
           <div className="lg:hidden flex items-center gap-2 mb-8">
-            <div className="w-9 h-9 bg-[#002FA7] flex items-center justify-center">
-              <Buildings size={20} weight="bold" color="#fff" />
+            <div className="w-9 h-9 bg-[#002FA7] flex items-center justify-center overflow-hidden">
+              {logoSrc ? <img src={logoSrc} alt="Hapo Group" className="w-full h-full object-contain" /> : <Buildings size={20} weight="bold" color="#fff" />}
             </div>
             <span className="font-chivo font-black text-xl tracking-tighter">HAPO GROUP</span>
           </div>

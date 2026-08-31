@@ -2,6 +2,7 @@ import React from "react";
 import { useAuth } from "../context/AuthContext";
 import { EntitySwitcher } from "./EntitySwitcher";
 import { useNavigate, useLocation, Link } from "react-router-dom";
+import { entityLogoUrl } from "../api";
 import {
   SquaresFour,
   ListBullets,
@@ -12,16 +13,38 @@ import {
   Receipt,
   AddressBook,
   ChartPieSlice,
+  ReceiptX,
+  Scales,
+  TrendUp,
+  ClockCounterClockwise,
+  Bank,
+  ImageSquare,
 } from "@phosphor-icons/react";
 
-const NAV = [
-  { to: "/dashboard", label: "Dashboard", icon: SquaresFour },
-  { to: "/contacts", label: "Contacts", icon: AddressBook },
-  { to: "/invoices", label: "Invoices", icon: Receipt },
-  { to: "/accounts", label: "Chart of Accounts", icon: ListBullets },
-  { to: "/journals", label: "Journal Entries", icon: BookOpen },
-  { to: "/trial-balance", label: "Trial Balance", icon: ChartPieSlice },
-  { to: "/team", label: "Team & Access", icon: UsersThree },
+const NAV_SECTIONS = [
+  { label: null, items: [{ to: "/dashboard", label: "Dashboard", icon: SquaresFour }] },
+  { label: "Sales", items: [
+    { to: "/contacts", label: "Contacts", icon: AddressBook },
+    { to: "/invoices", label: "Invoices", icon: Receipt },
+  ] },
+  { label: "Purchases", items: [
+    { to: "/bills", label: "Bills", icon: ReceiptX },
+  ] },
+  { label: "Ledger", items: [
+    { to: "/accounts", label: "Chart of Accounts", icon: ListBullets },
+    { to: "/journals", label: "Journal Entries", icon: BookOpen },
+  ] },
+  { label: "Reports", items: [
+    { to: "/trial-balance", label: "Trial Balance", icon: ChartPieSlice },
+    { to: "/profit-loss", label: "Profit & Loss", icon: TrendUp },
+    { to: "/balance-sheet", label: "Balance Sheet", icon: Scales },
+    { to: "/aged-receivables", label: "Aged Receivables", icon: ClockCounterClockwise },
+    { to: "/aged-payables", label: "Aged Payables", icon: ClockCounterClockwise },
+  ] },
+  { label: "Admin", items: [
+    { to: "/settings", label: "Company Branding", icon: ImageSquare },
+    { to: "/team", label: "Team & Access", icon: UsersThree },
+  ] },
 ];
 
 export function Layout({ children }) {
@@ -77,36 +100,67 @@ export function Layout({ children }) {
 
       <div className="flex">
         {/* Sidebar */}
-        <aside className="w-56 shrink-0 min-h-[calc(100vh-4rem)] bg-white border-r border-[#E4E4E7] py-6 hidden md:block">
-          <nav className="flex flex-col gap-1 px-3">
-            {NAV.map((n) => {
-              const active = location.pathname.startsWith(n.to);
-              const Icon = n.icon;
-              return (
+        <aside className="w-56 shrink-0 min-h-[calc(100vh-4rem)] bg-white border-r border-[#E4E4E7] py-6 hidden md:block overflow-y-auto">
+          <nav className="flex flex-col gap-0.5 px-3">
+            {NAV_SECTIONS.map((section, si) => (
+              <div key={si} className={si > 0 ? "mt-4" : ""}>
+                {section.label && (
+                  <div className="px-3 pb-1 text-[10px] uppercase tracking-widest text-[#A1A1AA] font-semibold">{section.label}</div>
+                )}
+                {section.items.map((n) => {
+                  const active = location.pathname === n.to || location.pathname.startsWith(n.to + "/");
+                  const Icon = n.icon;
+                  return (
+                    <Link
+                      key={n.to}
+                      to={n.to}
+                      data-testid={`nav-${n.label.toLowerCase().replace(/ & /g, "-").replace(/ /g, "-")}`}
+                      className={`flex items-center gap-3 px-3 py-2 text-sm font-medium transition-colors duration-150 border-l-2 ${
+                        active
+                          ? "bg-[#F4F4F5] border-[#002FA7] text-[#002FA7]"
+                          : "border-transparent text-[#52525B] hover:bg-[#F8F9FA]"
+                      }`}
+                    >
+                      <Icon size={17} weight={active ? "fill" : "regular"} />
+                      {n.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+            {activeEntity?.entity_type === "holding" && (
+              <div className="mt-4">
+                <div className="px-3 pb-1 text-[10px] uppercase tracking-widest text-[#002FA7] font-semibold">Group</div>
                 <Link
-                  key={n.to}
-                  to={n.to}
-                  data-testid={`nav-${n.label.toLowerCase().replace(/ /g, "-")}`}
-                  className={`flex items-center gap-3 px-3 py-2.5 text-sm font-medium transition-colors duration-150 border-l-2 ${
-                    active
-                      ? "bg-[#F4F4F5] border-[#002FA7] text-[#002FA7]"
-                      : "border-transparent text-[#52525B] hover:bg-[#F8F9FA]"
+                  to="/consolidation"
+                  data-testid="nav-consolidation"
+                  className={`flex items-center gap-3 px-3 py-2 text-sm font-medium transition-colors duration-150 border-l-2 ${
+                    location.pathname.startsWith("/consolidation")
+                      ? "bg-[#EEF2FF] border-[#002FA7] text-[#002FA7]"
+                      : "border-transparent text-[#002FA7] hover:bg-[#F8F9FA]"
                   }`}
                 >
-                  <Icon size={18} weight={active ? "fill" : "regular"} />
-                  {n.label}
+                  <Bank size={17} weight="fill" />
+                  Consolidation
                 </Link>
-              );
-            })}
+              </div>
+            )}
           </nav>
           {activeEntity && (
-            <div className="mt-8 mx-3 p-3 border border-[#E4E4E7] bg-[#F8F9FA]">
-              <div className="text-[10px] uppercase tracking-wider text-[#A1A1AA] font-semibold">Active Entity</div>
-              <div className="text-sm font-chivo font-bold mt-1 leading-tight">{activeEntity.name}</div>
-              <div className="text-xs text-[#52525B] mt-1">
-                {activeEntity.base_currency} · {activeEntity.entity_type === "holding" ? "Holding" : "Subsidiary"}
+            <Link to="/settings" className="mt-8 mx-3 p-3 border border-[#E4E4E7] bg-[#F8F9FA] hover:border-[#002FA7] transition-colors duration-150 flex items-center gap-3" data-testid="active-entity-card">
+              <div className="w-10 h-10 shrink-0 border border-[#E4E4E7] bg-white flex items-center justify-center overflow-hidden">
+                {activeEntity.has_logo
+                  ? <img src={entityLogoUrl(activeEntity.id, activeEntity.logo_version)} alt="" className="w-full h-full object-contain" />
+                  : (activeEntity.entity_type === "holding" ? <Bank size={18} weight="bold" className="text-[#002FA7]" /> : <Buildings size={18} weight="bold" className="text-[#A1A1AA]" />)}
               </div>
-            </div>
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider text-[#A1A1AA] font-semibold">Active Entity</div>
+                <div className="text-sm font-chivo font-bold leading-tight truncate">{activeEntity.name}</div>
+                <div className="text-xs text-[#52525B]">
+                  {activeEntity.base_currency} · {activeEntity.entity_type === "holding" ? "Holding" : "Subsidiary"}
+                </div>
+              </div>
+            </Link>
           )}
         </aside>
 

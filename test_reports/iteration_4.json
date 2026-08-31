@@ -1,0 +1,33 @@
+{
+  "summary": "Full backend + frontend test of Company Logo / Branding feature. 12/12 pytest tests pass (public branding endpoints, entity logo CRUD, RBAC for viewer/bookkeeper, query-param JWT auth for <img> tags, group-role read access to subsidiary logos, size + extension validation). Frontend UI verified end-to-end: landing-logo renders on /login from public /api/branding/logo; Company Branding page under Admin nav lists all 7 entities; owner can upload -> preview shows, button flips to 'Replace Logo', Remove appears; uploaded logo instantly renders in top entity-switcher-button, entity-switcher-dropdown option, sidebar active-entity-card, and All Entities grid; delete flips has_logo back to false and refreshes UI.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_logo.py",
+    "/app/test_reports/pytest/logo_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now ~1600 lines; consider splitting into modules (auth, entities, logos, invoices, bills, reports) for maintainability.",
+    "storage.py raises requests exceptions unfiltered — a network failure to the Emergent object store will surface as 500 to clients. Consider wrapping put_object/get_object errors and mapping to 502/503 with clearer detail.",
+    "_MIME allows 'svg' but no MIME sniffing is done — any file with .png extension is accepted regardless of actual content. Low risk given behind auth, but consider using python-magic or Pillow verification for defense-in-depth.",
+    "get_entity_logo re-fetches the entity twice when the direct role check fails (first fetch is discarded before the group-role branch). Minor perf/clarity fix.",
+    "_user_from_token_or_cookie: on HTTPException from get_current_user_from_db, if `auth` query is provided, control falls through to jwt.decode — good — but the outer bare `raise` inside the try/except HTTPException block only re-raises if no auth was supplied; this works but the flow is subtle. A small refactor would improve readability."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_logo.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 (owner). Also creates temporary TEST_viewer_* and TEST_group_* users during test run.",
+  "seed_data_creation": "Test run uploads and then removes a small PNG on the Hapo Electronics subsidiary. State restored at the end of tests. Also creates transient TEST_* user accounts with viewer/bookkeeper/admin-on-holding roles for RBAC checks (not cleaned up — self-registration endpoint always adds viewer roles across entities).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Logo feature is fully working. Backend regression file: /app/backend/tests/test_logo.py (12 tests). For UI file uploads via Playwright, wait_for_selector must use state='attached' because the file input is hidden; then call set_input_files on the element handle. Hapo Group holding entity currently has a logo (H monogram) which is used for the landing page (public /api/branding/logo)."
+}

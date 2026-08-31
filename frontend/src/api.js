@@ -33,4 +33,12 @@ export const zar = (n) =>
 export const zarPlain = (n) =>
   new Intl.NumberFormat("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n || 0));
 
+// Build an authenticated logo URL for <img> tags (token via query param). v busts cache on update.
+export const entityLogoUrl = (entityId, version) => {
+  const token = localStorage.getItem("hapo_token") || "";
+  return `${API}/entities/${entityId}/logo?auth=${encodeURIComponent(token)}&v=${encodeURIComponent(version || "")}`;
+};
+
+export const brandingLogoUrl = (version) => `${API}/branding/logo?v=${encodeURIComponent(version || "")}`;
+
 export default client;

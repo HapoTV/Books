@@ -11,7 +11,7 @@ import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, Request, Response, Query
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Request, Response, Query, UploadFile, File, Header
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import StreamingResponse
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -26,6 +26,7 @@ from auth import (
     get_current_user_from_db,
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
+from storage import init_storage, put_object, get_object, APP_NAME
 
 # ---------------------------------------------------------------------------
 # DB setup
@@ -173,9 +174,108 @@ async def list_entities(user: dict = Depends(current_user)):
     entities = await db.entities.find({"id": {"$in": list(role_map.keys())}}, {"_id": 0}).to_list(100)
     for e in entities:
         e["role"] = role_map.get(e["id"])
+        e["has_logo"] = bool(e.get("logo_path"))
+        e["logo_version"] = e.get("logo_updated_at", "")
     order = {name: i for i, name in enumerate([x["name"] for x in HAPO_ENTITIES])}
     entities.sort(key=lambda e: order.get(e["name"], 99))
     return entities
+
+
+# ---------------------------------------------------------------------------
+# Company logos (Emergent object storage)
+# ---------------------------------------------------------------------------
+_MIME = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
+         "webp": "image/webp", "svg": "image/svg+xml"}
+
+
+async def _user_from_token_or_cookie(request: Request, auth: Optional[str]):
+    """Resolve the current user from cookie/Bearer, or from an ?auth= query token (for <img> tags)."""
+    try:
+        return await get_current_user_from_db(request, db)
+    except HTTPException:
+        if not auth:
+            raise
+        import jwt as _jwt
+        from auth import get_jwt_secret
+        try:
+            payload = _jwt.decode(auth, get_jwt_secret(), algorithms=["HS256"])
+            u = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+            if not u:
+                raise HTTPException(status_code=401, detail="User not found")
+            return {"id": str(u["_id"]), "email": u["email"], "full_name": u.get("full_name")}
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid token")
+
+
+@api.post("/entities/{entity_id}/logo")
+async def upload_entity_logo(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    entity = await db.entities.find_one({"id": entity_id})
+    if not entity:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    ext = (file.filename.rsplit(".", 1)[-1] if "." in (file.filename or "") else "png").lower()
+    if ext not in _MIME:
+        raise HTTPException(status_code=400, detail="Logo must be PNG, JPG, GIF, WEBP or SVG")
+    data = await file.read()
+    if len(data) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Logo must be under 2 MB")
+    content_type = file.content_type or _MIME[ext]
+    path = f"{APP_NAME}/logos/{entity_id}/{uuid.uuid4()}.{ext}"
+    result = put_object(path, data, content_type)
+    await db.entities.update_one({"id": entity_id}, {"$set": {
+        "logo_path": result["path"], "logo_content_type": content_type,
+        "logo_updated_at": datetime.now(timezone.utc).isoformat()}})
+    return {"ok": True, "has_logo": True}
+
+
+@api.delete("/entities/{entity_id}/logo")
+async def delete_entity_logo(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    await db.entities.update_one({"id": entity_id}, {"$unset": {"logo_path": "", "logo_content_type": "", "logo_updated_at": ""}})
+    return {"ok": True, "has_logo": False}
+
+
+@api.get("/entities/{entity_id}/logo")
+async def get_entity_logo(entity_id: str, request: Request, auth: Optional[str] = Query(None), v: Optional[str] = Query(None)):
+    user = await _user_from_token_or_cookie(request, auth)
+    role = await user_role_for_entity(user["id"], entity_id)
+    if not role:
+        # group-entity users get read access to subsidiaries
+        entity = await db.entities.find_one({"id": entity_id})
+        group_role = None
+        holding = await db.entities.find_one({"entity_type": "holding"})
+        if holding:
+            group_role = await user_role_for_entity(user["id"], holding["id"])
+        if not group_role:
+            raise HTTPException(status_code=403, detail="No access")
+    entity = await db.entities.find_one({"id": entity_id})
+    if not entity or not entity.get("logo_path"):
+        raise HTTPException(status_code=404, detail="No logo")
+    data, ct = get_object(entity["logo_path"])
+    return Response(content=data, media_type=entity.get("logo_content_type", ct))
+
+
+@api.get("/branding")
+async def branding():
+    """Public: landing-page branding (Hapo Group holding logo)."""
+    holding = await db.entities.find_one({"entity_type": "holding"})
+    return {
+        "name": holding["name"] if holding else "Hapo Group",
+        "has_logo": bool(holding and holding.get("logo_path")),
+        "logo_version": (holding or {}).get("logo_updated_at", ""),
+    }
+
+
+@api.get("/branding/logo")
+async def branding_logo():
+    """Public: serve the Hapo Group holding logo for the login/landing page."""
+    holding = await db.entities.find_one({"entity_type": "holding"})
+    if not holding or not holding.get("logo_path"):
+        raise HTTPException(status_code=404, detail="No logo")
+    data, ct = get_object(holding["logo_path"])
+    return Response(content=data, media_type=holding.get("logo_content_type", ct))
 
 
 # ---------------------------------------------------------------------------
@@ -1104,6 +1204,486 @@ async def remove_role(user_id: str, entity_id: str, user: dict = Depends(current
     return {"ok": True}
 
 
+# ===========================================================================
+# STAGE 2b/4/6 — Bills (AP), Financial Reports, Group Consolidation
+# ===========================================================================
+
+class BillLineInput(BaseModel):
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    account_id: str  # expense account
+    tax_rate_id: Optional[str] = None
+
+
+class BillInput(BaseModel):
+    contact_id: str
+    bill_number: Optional[str] = ""
+    issue_date: str
+    due_date: str
+    currency: str = "ZAR"
+    reference: Optional[str] = ""
+    status: str = "draft"  # draft/awaiting
+    lines: List[BillLineInput]
+
+
+async def _compute_bill(entity_id: str, lines):
+    rates = {r["id"]: r for r in await db.tax_rates.find({"entity_id": entity_id}).to_list(100)}
+    accounts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    computed, subtotal, tax_total = [], 0.0, 0.0
+    for l in lines:
+        if l.account_id not in accounts:
+            raise HTTPException(status_code=400, detail="Invalid expense account on a line")
+        net = money(l.quantity * l.unit_price)
+        rate = rates.get(l.tax_rate_id)
+        rate_pct = rate["rate_percent"] if rate else 0.0
+        tax = money(net * rate_pct / 100)
+        subtotal += net
+        tax_total += tax
+        computed.append({
+            "id": str(uuid.uuid4()), "description": l.description, "quantity": l.quantity,
+            "unit_price": money(l.unit_price), "account_id": l.account_id,
+            "account_code": accounts[l.account_id]["code"], "account_name": accounts[l.account_id]["name"],
+            "tax_rate_id": l.tax_rate_id, "tax_rate_percent": rate_pct, "tax_amount": tax,
+            "line_total": money(net + tax), "net": net,
+        })
+    return computed, money(subtotal), money(tax_total), money(subtotal + tax_total)
+
+
+async def _post_bill_journal(entity_id: str, bill: dict, user: dict):
+    ap = await _account_by_code(entity_id, "2000")   # Accounts Payable
+    vat_in = await _account_by_code(entity_id, "1400")  # VAT Input
+    if not ap:
+        raise HTTPException(status_code=400, detail="Accounts Payable (2000) account missing")
+    lines = []
+    for l in bill["lines"]:
+        lines.append({
+            "id": str(uuid.uuid4()), "account_id": l["account_id"], "account_code": l["account_code"],
+            "account_name": l["account_name"], "debit": l["net"], "credit": 0.0,
+            "description": l["description"], "contact_id": bill["contact_id"], "tracking_category_id": None,
+        })
+    if bill["tax_total"] > 0 and vat_in:
+        lines.append({
+            "id": str(uuid.uuid4()), "account_id": vat_in["id"], "account_code": vat_in["code"],
+            "account_name": vat_in["name"], "debit": bill["tax_total"], "credit": 0.0,
+            "description": f"VAT on {bill['bill_number']}", "contact_id": bill["contact_id"], "tracking_category_id": None,
+        })
+    lines.append({
+        "id": str(uuid.uuid4()), "account_id": ap["id"], "account_code": ap["code"], "account_name": ap["name"],
+        "debit": 0.0, "credit": bill["total"], "description": f"Bill {bill['bill_number']}",
+        "contact_id": bill["contact_id"], "tracking_category_id": None,
+    })
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": bill["issue_date"],
+        "reference": bill["bill_number"], "narration": f"Supplier bill {bill['bill_number']}",
+        "source_type": "bill", "source_id": bill["id"], "created_by": user["id"],
+        "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": bill["total"], "total_credit": bill["total"], "lines": lines,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    return je["id"]
+
+
+@api.get("/entities/{entity_id}/bills")
+async def list_bills(entity_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"entity_id": entity_id}
+    if status and status != "all":
+        q["status"] = status
+    bills = await db.bills.find(q, {"_id": 0}).to_list(3000)
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    today = datetime.now(timezone.utc).date().isoformat()
+    for b in bills:
+        b["contact_name"] = contacts.get(b["contact_id"], {}).get("name", "—")
+        b["status_display"] = "overdue" if (b["status"] in ("awaiting", "partial") and b["due_date"] < today) else b["status"]
+    bills.sort(key=lambda b: (b["issue_date"], b["bill_number"]), reverse=True)
+    return bills
+
+
+@api.get("/entities/{entity_id}/bills/{bill_id}")
+async def get_bill(entity_id: str, bill_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    b = await db.bills.find_one({"id": bill_id, "entity_id": entity_id}, {"_id": 0})
+    if not b:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    b["contact"] = await db.contacts.find_one({"id": b["contact_id"]}, {"_id": 0})
+    return b
+
+
+@api.post("/entities/{entity_id}/bills")
+async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one bill line")
+    contact = await db.contacts.find_one({"id": body.contact_id, "entity_id": entity_id})
+    if not contact:
+        raise HTTPException(status_code=400, detail="Invalid supplier")
+    computed, subtotal, tax_total, total = await _compute_bill(entity_id, body.lines)
+    number = body.bill_number or await _next_number(entity_id, db.bills, "BILL")
+    bill = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
+        "bill_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
+        "currency": body.currency, "exchange_rate": 1.0, "reference": body.reference or "",
+        "status": body.status if body.status in ("draft", "awaiting") else "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if bill["status"] == "awaiting":
+        bill["journal_entry_id"] = await _post_bill_journal(entity_id, bill, user)
+    await db.bills.insert_one({**bill})
+    bill.pop("_id", None)
+    return bill
+
+
+@api.put("/entities/{entity_id}/bills/{bill_id}")
+async def update_bill(entity_id: str, bill_id: str, body: BillInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.bills.find_one({"id": bill_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    if existing["status"] != "draft":
+        raise HTTPException(status_code=400, detail="Only draft bills can be edited")
+    computed, subtotal, tax_total, total = await _compute_bill(entity_id, body.lines)
+    update = {"contact_id": body.contact_id, "issue_date": body.issue_date, "due_date": body.due_date,
+              "reference": body.reference or "", "lines": computed, "subtotal": subtotal,
+              "tax_total": tax_total, "total": total, "status": body.status}
+    if body.status == "awaiting":
+        update["journal_entry_id"] = await _post_bill_journal(entity_id, {**existing, **update}, user)
+    await db.bills.update_one({"id": bill_id}, {"$set": update})
+    return await db.bills.find_one({"id": bill_id}, {"_id": 0})
+
+
+@api.post("/entities/{entity_id}/bills/{bill_id}/approve")
+async def approve_bill(entity_id: str, bill_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    b = await db.bills.find_one({"id": bill_id, "entity_id": entity_id})
+    if not b:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    if b["status"] != "draft":
+        raise HTTPException(status_code=400, detail="Bill already approved")
+    je_id = await _post_bill_journal(entity_id, b, user)
+    await db.bills.update_one({"id": bill_id}, {"$set": {"status": "awaiting", "journal_entry_id": je_id}})
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/bills/{bill_id}/payment")
+async def pay_bill(entity_id: str, bill_id: str, body: PaymentInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    b = await db.bills.find_one({"id": bill_id, "entity_id": entity_id})
+    if not b:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    if b["status"] in ("draft", "void"):
+        raise HTTPException(status_code=400, detail="Approve the bill before paying it")
+    bank = await db.chart_of_accounts.find_one({"id": body.bank_account_id, "entity_id": entity_id})
+    ap = await _account_by_code(entity_id, "2000")
+    if not bank or not ap:
+        raise HTTPException(status_code=400, detail="Invalid bank account")
+    outstanding = money(b["total"] - b.get("amount_paid", 0))
+    amount = money(body.amount)
+    if amount <= 0 or amount > outstanding + 0.001:
+        raise HTTPException(status_code=400, detail=f"Payment must be between 0 and R{outstanding:,.2f}")
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.date,
+        "reference": await _next_number(entity_id, db.journal_entries, "PMT"),
+        "narration": f"Payment for {b['bill_number']}", "source_type": "payment",
+        "source_id": b["id"], "created_by": user["id"], "created_by_name": user.get("full_name"),
+        "status": "posted", "total_debit": amount, "total_credit": amount,
+        "lines": [
+            {"id": str(uuid.uuid4()), "account_id": ap["id"], "account_code": ap["code"], "account_name": ap["name"],
+             "debit": amount, "credit": 0.0, "description": f"Payment {b['bill_number']}", "contact_id": b["contact_id"], "tracking_category_id": None},
+            {"id": str(uuid.uuid4()), "account_id": bank["id"], "account_code": bank["code"], "account_name": bank["name"],
+             "debit": 0.0, "credit": amount, "description": f"Payment {b['bill_number']}", "contact_id": b["contact_id"], "tracking_category_id": None},
+        ],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    await db.payments.insert_one({
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": b["contact_id"], "date": body.date,
+        "amount": amount, "currency": b["currency"], "applied_to": b["id"], "bank_account_id": body.bank_account_id,
+        "method": body.method, "reference": body.reference, "journal_entry_id": je["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    new_paid = money(b.get("amount_paid", 0) + amount)
+    new_status = "paid" if new_paid >= b["total"] - 0.001 else "partial"
+    await db.bills.update_one({"id": bill_id}, {"$set": {"amount_paid": new_paid, "status": new_status}})
+    return {"ok": True, "amount_paid": new_paid, "status": new_status}
+
+
+@api.post("/entities/{entity_id}/bills/{bill_id}/void")
+async def void_bill(entity_id: str, bill_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    b = await db.bills.find_one({"id": bill_id, "entity_id": entity_id})
+    if not b:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    if money(b.get("amount_paid", 0)) > 0:
+        raise HTTPException(status_code=400, detail="Cannot void a bill with recorded payments.")
+    await db.bills.update_one({"id": bill_id}, {"$set": {"status": "void"}})
+    if b.get("journal_entry_id"):
+        await db.journal_entries.update_one({"id": b["journal_entry_id"]}, {"$set": {"status": "void"}})
+    return {"ok": True}
+
+
+# ------------------------- Financial Reports -------------------------
+async def _net_by_account(entity_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None):
+    accounts = await db.chart_of_accounts.find({"entity_id": entity_id}, {"_id": 0}).to_list(1000)
+    q = {"entity_id": entity_id, "status": "posted"}
+    if date_from or date_to:
+        q["date"] = {}
+        if date_from:
+            q["date"]["$gte"] = date_from
+        if date_to:
+            q["date"]["$lte"] = date_to
+    entries = await db.journal_entries.find(q, {"_id": 0}).to_list(30000)
+    nets = {}
+    for e in entries:
+        for l in e["lines"]:
+            nets[l["account_id"]] = nets.get(l["account_id"], 0.0) + l["debit"] - l["credit"]
+    for a in accounts:
+        a["net"] = money(nets.get(a["id"], 0.0))
+    return accounts
+
+
+async def _pl_data(entity_id: str, date_from: Optional[str], date_to: Optional[str]):
+    accounts = await _net_by_account(entity_id, date_from, date_to)
+    revenue = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"])} for a in accounts if a["account_type"] == "revenue" and a["net"] != 0]
+    expense = [{"code": a["code"], "name": a["name"], "amount": money(a["net"])} for a in accounts if a["account_type"] == "expense" and a["net"] != 0]
+    revenue.sort(key=lambda x: x["code"])
+    expense.sort(key=lambda x: x["code"])
+    total_rev = money(sum(r["amount"] for r in revenue))
+    total_exp = money(sum(x["amount"] for x in expense))
+    return {"revenue": revenue, "expense": expense, "total_revenue": total_rev,
+            "total_expense": total_exp, "net_income": money(total_rev - total_exp)}
+
+
+async def _bs_data(entity_id: str, as_of: Optional[str]):
+    accounts = await _net_by_account(entity_id, None, as_of)
+    assets = [{"code": a["code"], "name": a["name"], "amount": money(a["net"])} for a in accounts if a["account_type"] == "asset" and a["net"] != 0]
+    liabilities = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"])} for a in accounts if a["account_type"] == "liability" and a["net"] != 0]
+    equity = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"])} for a in accounts if a["account_type"] == "equity" and a["net"] != 0]
+    total_rev = money(sum(-a["net"] for a in accounts if a["account_type"] == "revenue"))
+    total_exp = money(sum(a["net"] for a in accounts if a["account_type"] == "expense"))
+    net_income = money(total_rev - total_exp)
+    for lst in (assets, liabilities, equity):
+        lst.sort(key=lambda x: x["code"])
+    equity_display = list(equity) + [{"code": "RE", "name": "Current Year Earnings", "amount": net_income}]
+    total_assets = money(sum(a["amount"] for a in assets))
+    total_liab = money(sum(l["amount"] for l in liabilities))
+    total_equity = money(sum(e["amount"] for e in equity) + net_income)
+    return {"assets": assets, "liabilities": liabilities, "equity": equity_display,
+            "total_assets": total_assets, "total_liabilities": total_liab, "total_equity": total_equity,
+            "balanced": abs(total_assets - (total_liab + total_equity)) < 0.01}
+
+
+@api.get("/entities/{entity_id}/reports/profit-loss")
+async def profit_loss(entity_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _pl_data(entity_id, date_from, date_to)
+
+
+@api.get("/entities/{entity_id}/reports/balance-sheet")
+async def balance_sheet(entity_id: str, as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _bs_data(entity_id, as_of)
+
+
+@api.get("/entities/{entity_id}/reports/profit-loss/export")
+async def pl_export(entity_id: str, format: str = Query("pdf"), date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    d = await _pl_data(entity_id, date_from, date_to)
+    rows = [["REVENUE", ""]]
+    rows += [[f"  {r['code']} {r['name']}", f"{r['amount']:,.2f}"] for r in d["revenue"]]
+    rows += [["Total Revenue", f"{d['total_revenue']:,.2f}"], ["", ""], ["EXPENSES", ""]]
+    rows += [[f"  {x['code']} {x['name']}", f"{x['amount']:,.2f}"] for x in d["expense"]]
+    rows += [["Total Expenses", f"{d['total_expense']:,.2f}"], ["", ""], ["NET INCOME", f"{d['net_income']:,.2f}"]]
+    sub = f"{entity['name']} · {date_from or 'start'} to {date_to or 'today'}"
+    if format == "excel":
+        return _excel_response(f"profit_loss_{entity['name']}", ["Account", "Amount (R)"], rows)
+    return _pdf_response("Profit & Loss", sub, ["Account", "Amount (R)"], rows, filename=f"profit_loss_{entity['name']}")
+
+
+@api.get("/entities/{entity_id}/reports/balance-sheet/export")
+async def bs_export(entity_id: str, format: str = Query("pdf"), as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    d = await _bs_data(entity_id, as_of)
+    rows = [["ASSETS", ""]] + [[f"  {a['code']} {a['name']}", f"{a['amount']:,.2f}"] for a in d["assets"]]
+    rows += [["Total Assets", f"{d['total_assets']:,.2f}"], ["", ""], ["LIABILITIES", ""]]
+    rows += [[f"  {l['code']} {l['name']}", f"{l['amount']:,.2f}"] for l in d["liabilities"]]
+    rows += [["Total Liabilities", f"{d['total_liabilities']:,.2f}"], ["", ""], ["EQUITY", ""]]
+    rows += [[f"  {e['code']} {e['name']}", f"{e['amount']:,.2f}"] for e in d["equity"]]
+    rows += [["Total Equity", f"{d['total_equity']:,.2f}"], ["", ""], ["Liabilities + Equity", f"{money(d['total_liabilities'] + d['total_equity']):,.2f}"]]
+    sub = f"{entity['name']} · As of {as_of or 'today'}"
+    if format == "excel":
+        return _excel_response(f"balance_sheet_{entity['name']}", ["Line", "Amount (R)"], rows)
+    return _pdf_response("Balance Sheet", sub, ["Line", "Amount (R)"], rows, filename=f"balance_sheet_{entity['name']}")
+
+
+async def _aging(entity_id: str, collection, statuses, as_of: Optional[str]):
+    ref_date = datetime.fromisoformat(as_of).date() if as_of else datetime.now(timezone.utc).date()
+    docs = await collection.find({"entity_id": entity_id, "status": {"$in": statuses}}, {"_id": 0}).to_list(5000)
+    contacts = {c["id"]: c["name"] for c in await db.contacts.find({"entity_id": entity_id}).to_list(5000)}
+    agg = {}
+    for d in docs:
+        outstanding = money(d["total"] - d.get("amount_paid", 0))
+        if outstanding <= 0:
+            continue
+        due = datetime.fromisoformat(d["due_date"]).date()
+        days = (ref_date - due).days
+        if days <= 0:
+            bucket = "current"
+        elif days <= 30:
+            bucket = "d30"
+        elif days <= 60:
+            bucket = "d60"
+        elif days <= 90:
+            bucket = "d90"
+        else:
+            bucket = "d90plus"
+        name = contacts.get(d["contact_id"], "—")
+        row = agg.setdefault(name, {"contact_name": name, "current": 0.0, "d30": 0.0, "d60": 0.0, "d90": 0.0, "d90plus": 0.0, "total": 0.0})
+        row[bucket] += outstanding
+        row["total"] += outstanding
+    rows = sorted(agg.values(), key=lambda r: -r["total"])
+    for r in rows:
+        for k in r:
+            if k != "contact_name":
+                r[k] = money(r[k])
+    totals = {k: money(sum(r[k] for r in rows)) for k in ["current", "d30", "d60", "d90", "d90plus", "total"]}
+    return rows, totals
+
+
+@api.get("/entities/{entity_id}/reports/aged-receivables")
+async def aged_receivables(entity_id: str, as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rows, totals = await _aging(entity_id, db.invoices, ["sent", "partial", "overdue"], as_of)
+    return {"rows": rows, "totals": totals}
+
+
+@api.get("/entities/{entity_id}/reports/aged-payables")
+async def aged_payables(entity_id: str, as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rows, totals = await _aging(entity_id, db.bills, ["awaiting", "partial", "overdue"], as_of)
+    return {"rows": rows, "totals": totals}
+
+
+@api.get("/entities/{entity_id}/reports/aged-receivables/export")
+async def ar_export(entity_id: str, format: str = Query("pdf"), as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    rows, totals = await _aging(entity_id, db.invoices, ["sent", "partial", "overdue"], as_of)
+    return _aging_export(entity, "Aged Receivables", rows, totals, format, "Customer")
+
+
+@api.get("/entities/{entity_id}/reports/aged-payables/export")
+async def ap_export(entity_id: str, format: str = Query("pdf"), as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    rows, totals = await _aging(entity_id, db.bills, ["awaiting", "partial", "overdue"], as_of)
+    return _aging_export(entity, "Aged Payables", rows, totals, format, "Supplier")
+
+
+def _aging_export(entity, title, rows, totals, format, who):
+    headers = [who, "Current", "1-30", "31-60", "61-90", "90+", "Total"]
+    body = [[r["contact_name"], f"{r['current']:,.2f}", f"{r['d30']:,.2f}", f"{r['d60']:,.2f}",
+             f"{r['d90']:,.2f}", f"{r['d90plus']:,.2f}", f"{r['total']:,.2f}"] for r in rows]
+    body.append(["TOTAL", f"{totals['current']:,.2f}", f"{totals['d30']:,.2f}", f"{totals['d60']:,.2f}",
+                 f"{totals['d90']:,.2f}", f"{totals['d90plus']:,.2f}", f"{totals['total']:,.2f}"])
+    if format == "excel":
+        return _excel_response(f"{title.lower().replace(' ', '_')}_{entity['name']}", headers, body)
+    return _pdf_response(title, entity["name"], headers, body, filename=f"{title.lower().replace(' ', '_')}_{entity['name']}")
+
+
+# ------------------------- Group Consolidation -------------------------
+async def _subsidiaries():
+    subs = await db.entities.find({"entity_type": "subsidiary"}, {"_id": 0}).to_list(100)
+    order = {name: i for i, name in enumerate([x["name"] for x in HAPO_ENTITIES])}
+    subs.sort(key=lambda e: order.get(e["name"], 99))
+    return subs
+
+
+async def _require_group(user: dict, entity_id: str):
+    entity = await _fetch_entity(entity_id)
+    if not entity or entity.get("entity_type") != "holding":
+        raise HTTPException(status_code=400, detail="Consolidation is only available on the Hapo Group entity")
+    await require_entity_access(user, entity_id)  # a role on the group grants aggregated read access
+    return entity
+
+
+@api.get("/entities/{entity_id}/consolidation/summary")
+async def consolidation_summary(entity_id: str, as_of: Optional[str] = None, date_from: Optional[str] = None, user: dict = Depends(current_user)):
+    await _require_group(user, entity_id)
+    subs = await _subsidiaries()
+    out = []
+    totals = {"total_assets": 0.0, "total_liabilities": 0.0, "total_equity": 0.0, "total_revenue": 0.0, "total_expense": 0.0, "net_income": 0.0}
+    for s in subs:
+        pl = await _pl_data(s["id"], date_from, as_of)
+        bs = await _bs_data(s["id"], as_of)
+        row = {"entity_id": s["id"], "name": s["name"], "base_currency": s["base_currency"],
+               "total_assets": bs["total_assets"], "total_liabilities": bs["total_liabilities"],
+               "total_equity": bs["total_equity"], "total_revenue": pl["total_revenue"],
+               "total_expense": pl["total_expense"], "net_income": pl["net_income"]}
+        out.append(row)
+        for k in totals:
+            totals[k] = money(totals[k] + row[k])
+    return {"subsidiaries": out, "totals": totals}
+
+
+async def _consolidated_by_code(as_of, date_from, kind):
+    subs = await _subsidiaries()
+    sub_ids = [s["id"] for s in subs]
+    codes = {}  # code -> {name, type, values{eid:amount}, total}
+    for s in subs:
+        data = await (_pl_data(s["id"], date_from, as_of) if kind == "pl" else _bs_data(s["id"], as_of))
+        if kind == "pl":
+            groups = [("revenue", data["revenue"]), ("expense", data["expense"])]
+        else:
+            groups = [("asset", data["assets"]), ("liability", data["liabilities"]), ("equity", data["equity"])]
+        for gtype, items in groups:
+            for it in items:
+                key = (gtype, it["code"])
+                rec = codes.setdefault(key, {"code": it["code"], "name": it["name"], "type": gtype, "values": {i: 0.0 for i in sub_ids}, "total": 0.0})
+                rec["values"][s["id"]] = money(rec["values"][s["id"]] + it["amount"])
+                rec["total"] = money(rec["total"] + it["amount"])
+    rows = sorted(codes.values(), key=lambda r: (r["type"], r["code"]))
+    return subs, rows
+
+
+@api.get("/entities/{entity_id}/consolidation/profit-loss")
+async def consolidated_pl(entity_id: str, as_of: Optional[str] = None, date_from: Optional[str] = None, user: dict = Depends(current_user)):
+    await _require_group(user, entity_id)
+    subs, rows = await _consolidated_by_code(as_of, date_from, "pl")
+    revenue = [r for r in rows if r["type"] == "revenue"]
+    expense = [r for r in rows if r["type"] == "expense"]
+    def col_totals(items):
+        return {s["id"]: money(sum(r["values"][s["id"]] for r in items)) for s in subs}
+    return {
+        "subsidiaries": [{"id": s["id"], "name": s["name"]} for s in subs],
+        "revenue": revenue, "expense": expense,
+        "revenue_totals": {**col_totals(revenue), "total": money(sum(r["total"] for r in revenue))},
+        "expense_totals": {**col_totals(expense), "total": money(sum(r["total"] for r in expense))},
+    }
+
+
+@api.get("/entities/{entity_id}/consolidation/balance-sheet")
+async def consolidated_bs(entity_id: str, as_of: Optional[str] = None, user: dict = Depends(current_user)):
+    await _require_group(user, entity_id)
+    subs, rows = await _consolidated_by_code(as_of, None, "bs")
+    def section(t):
+        return [r for r in rows if r["type"] == t]
+    def col_totals(items):
+        return {s["id"]: money(sum(r["values"][s["id"]] for r in items)) for s in subs}
+    assets, liab, equity = section("asset"), section("liability"), section("equity")
+    return {
+        "subsidiaries": [{"id": s["id"], "name": s["name"]} for s in subs],
+        "assets": assets, "liabilities": liab, "equity": equity,
+        "asset_totals": {**col_totals(assets), "total": money(sum(r["total"] for r in assets))},
+        "liability_totals": {**col_totals(liab), "total": money(sum(r["total"] for r in liab))},
+        "equity_totals": {**col_totals(equity), "total": money(sum(r["total"] for r in equity))},
+    }
+
+
 @api.get("/")
 async def root():
     return {"message": "Hapo Group Accounting API", "status": "ok"}
@@ -1189,6 +1769,7 @@ async def seed():
 
     # Seed default tax rates per entity (South African VAT)
     await db.invoices.create_index([("entity_id", 1), ("invoice_number", 1)])
+    await db.bills.create_index([("entity_id", 1), ("bill_number", 1)])
     await db.contacts.create_index([("entity_id", 1)])
     for e in all_ents:
         if await db.tax_rates.count_documents({"entity_id": e["id"]}) == 0:
@@ -1203,6 +1784,11 @@ async def seed():
 @app.on_event("startup")
 async def on_startup():
     await seed()
+    try:
+        init_storage()
+        logger.info("Object storage initialized")
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
 
 
 @app.on_event("shutdown")

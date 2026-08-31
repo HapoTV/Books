@@ -1,0 +1,31 @@
+{
+  "summary": "Stage 3 end-to-end testing complete for Bills & Payables, Profit & Loss, Balance Sheet, Aged Receivables/Payables, and Group Consolidation. Backend: 17/17 pytest tests pass in /app/backend/tests/test_stage3.py (bill draft has no JE, approve creates balanced JE Dr expense 8000 + Dr VAT Input 1400 = 1200 / Cr AP 2000 = 9200, /approve action posts JE + rejects re-approval, partial payment posts Dr AP/Cr Bank + overpayment rejected + void blocked after payment, only draft editable, viewer 403 on bill create, P&L revenue/expense/net_income + PDF+Excel export, Balance Sheet balanced=true + PDF+Excel, Aged Receivables & Aged Payables with bucketed totals + exports, consolidation summary returns 6 subsidiaries + totals, consolidated P&L + consolidated BS return per-code rows with per-entity + total, and all 3 consolidation endpoints return 400 on non-holding entity). Frontend flows verified live via Playwright on public URL: bill created & approved (BILL-00007) with live totals R\u00a02\u00a0000,00 + R\u00a0300,00 VAT = R\u00a02\u00a0300,00 (15%), overpayment rejected with backend 400 + toast, partial payment recorded, JE for the bill visible on Journal Entries page, P&L net income R\u00a014\u00a0200,00 + PDF + Excel downloads, Balance Sheet 'Balanced' indicator A=R39\u00a0750 L=R25\u00a0550 E=R14\u00a0200 + PDF download, Aged Receivables & Aged Payables tables render with grand totals, entity switcher used to select Hapo Group -> Consolidation link appears under GROUP section, Group Summary shows 6 subsidiary rows + totals, Consolidated P&L and Consolidated BS tabs render per-account rows with a Consolidated column.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "BillEditor (and other selects)", "issues": ["Same <span>-in-<option> hydration warning already flagged in iteration_1/2 - Emergent visual-editing instrumentation wraps `{a.code} \u2014 {a.name}` option text in a <span>. Non-blocking, cosmetic console warning only."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_stage3.py", "/app/test_reports/pytest/stage3_results.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 1691 lines (previously flagged at 630 then 1208). Splitting into routers (bills, reports, consolidation, contacts, invoices, team) is overdue.",
+    "_next_number race condition (still flagged from prior iterations) now also affects BILL-##### numbering (server.py:1223, using count_documents). Under concurrent bill creation this can produce duplicate bill_number values. Add a unique index on (entity_id, bill_number) and/or move to a counters collection with $inc upsert.",
+    "PUT /entities/{entity_id}/bills/{bill_id} accepts status='awaiting' on update (server.py:1251) and posts a new JE, but never resets the invoice-style guard: if a caller repeatedly PUTs a draft with status='awaiting' while another parallel client also approves it, two JEs could be created (existing['status']=='draft' check is TOCTOU). Move to a conditional update_one({..., 'status':'draft'}, {'$set': {'status':'awaiting'}}) and only post JE if the update actually flipped the row.",
+    "_bs_data.balanced compares floats after money() rounding: `total_assets == money(total_liab + total_equity)` - fine now but sums of monies can still show 0.005 drift; consider tolerance-based abs(diff) < 0.01.",
+    "_pl_data uses `!= 0` filter for accounts (server.py:1349-1350) - accounts whose net is exactly 0 after rounding are hidden, which is correct, but line 1364/1365 recompute totals over all accounts (including hidden zero ones) - fine but redundant; better to reuse total_rev/total_exp from _pl_data instead of recomputing inside _bs_data.",
+    "Consolidation aggregation is straight-add across subsidiaries with no intercompany eliminations - already disclosed in the UI ('Straight aggregation... intercompany eliminations are a planned enhancement'). Acceptable for the current stage.",
+    "Aged report bucket boundary: days<=0 => current; days<=30 => 1-30. Boundary is inclusive of due_date-day (0 days past due = current). Matches expectation but worth documenting for finance users.",
+    "voidBill uses window.confirm in Bills.js (line 39) which is browser-native; consider a themed confirm modal for consistency (minor UX).",
+    "PaymentModal in Bills.js uses `parseFloat(amount)` without further validation - trailing letters or NaN will silently fail; backend catches this correctly, but a client-side numeric check would be nicer."
+  ],
+  "updated_files": ["/app/backend/tests/test_stage3.py", "/app/test_reports/iteration_3.json"],
+  "success_rate": {"backend": "100% (17/17)", "frontend": "100%"},
+  "test_credentials": "Owner: dumile@hapogroup.co.za / Hapo@2026. Ephemeral viewer: viewer3_<hex>@test.com / Viewer@2026 (created inside tests).",
+  "seed_data_creation": "TEST_Supplier_<hex> contact created on Hapo Electronics; several TEST-prefixed bills created via backend tests (draft, awaiting, partial, paid). BILL-00007 created via UI (approved & partially paid R1000 of R2300). No production data touched.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Stage 3 features (Bills, P&L, Balance Sheet, Aged AR/AP, Group Consolidation) are fully green. Regression suites: /app/backend/tests/test_stage2.py + /app/backend/tests/test_stage3.py. Run all with `pytest /app/backend/tests/ -v --junitxml=/app/test_reports/pytest/all.xml`. Consolidation link only appears when Hapo Group (holding) is the active entity - use entity switcher (data-testid=entity-switcher-button then entity-option-<id>). Bank/Cash accounts on Hapo Electronics: 1000 Bank - Current Account, 1015 Petty Cash. Group id: dae8f004-7cb5-4b42-b110-e85fb688c53f."
+}

@@ -1,6 +1,23 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
+import { entityLogoUrl } from "../api";
 import { CaretDown, Check, Buildings, Bank } from "@phosphor-icons/react";
+
+function EntityMark({ entity, size = 28 }) {
+  const px = `${size}px`;
+  if (entity.has_logo) {
+    return (
+      <div className="shrink-0 border border-[#E4E4E7] bg-white overflow-hidden flex items-center justify-center" style={{ width: px, height: px }}>
+        <img src={entityLogoUrl(entity.id, entity.logo_version)} alt="" className="w-full h-full object-contain" />
+      </div>
+    );
+  }
+  return (
+    <div className={`shrink-0 flex items-center justify-center ${entity.entity_type === "holding" ? "bg-[#002FA7]" : "bg-[#09090B]"}`} style={{ width: px, height: px }}>
+      {entity.entity_type === "holding" ? <Bank size={size * 0.55} weight="bold" color="#fff" /> : <Buildings size={size * 0.55} weight="bold" color="#fff" />}
+    </div>
+  );
+}
 
 export function EntitySwitcher() {
   const { entities, activeEntity, switchEntity } = useAuth();
@@ -24,17 +41,7 @@ export function EntitySwitcher() {
         data-testid="entity-switcher-button"
         className="flex items-center gap-3 px-4 py-2 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150 min-w-[280px]"
       >
-        <div
-          className={`w-7 h-7 flex items-center justify-center shrink-0 ${
-            activeEntity.entity_type === "holding" ? "bg-[#002FA7]" : "bg-[#09090B]"
-          }`}
-        >
-          {activeEntity.entity_type === "holding" ? (
-            <Bank size={16} weight="bold" color="#fff" />
-          ) : (
-            <Buildings size={16} weight="bold" color="#fff" />
-          )}
-        </div>
+        <EntityMark entity={activeEntity} size={28} />
         <div className="flex-1 text-left">
           <div className="font-chivo font-bold text-sm leading-tight tracking-tight">{activeEntity.name}</div>
           <div className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
@@ -63,17 +70,7 @@ export function EntitySwitcher() {
                   active ? "bg-[#F4F4F5]" : "hover:bg-[#F8F9FA]"
                 }`}
               >
-                <div
-                  className={`w-6 h-6 flex items-center justify-center shrink-0 ${
-                    e.entity_type === "holding" ? "bg-[#002FA7]" : "bg-[#09090B]"
-                  }`}
-                >
-                  {e.entity_type === "holding" ? (
-                    <Bank size={14} weight="bold" color="#fff" />
-                  ) : (
-                    <Buildings size={14} weight="bold" color="#fff" />
-                  )}
-                </div>
+                <EntityMark entity={e} size={24} />
                 <div className="flex-1">
                   <div className="text-sm font-medium leading-tight">{e.name}</div>
                   <div className="text-[10px] text-[#A1A1AA]">

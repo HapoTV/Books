@@ -43,6 +43,25 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 ### Stage 2 remaining (P0 next)
 - Bills (AP) mirror of invoices; supplier payments; recurring not yet.
 
+### Stage 2b + Stage 4 (partial) + Stage 6 (partial) ✅ (tested 100%, 17/17)
+- **Bills & Payables**: supplier bills mirroring invoices — draft vs Approve&Post; approving auto-posts a balanced journal (Dr expense net + Dr VAT Input 1400, Cr Accounts Payable 2000). Supplier payments (Dr AP / Cr Bank), partial/paid statuses, void guarded once paid. Feeds Aged Payables.
+- **Profit & Loss** report per entity over a date range (revenue/expense/net income + net margin), PDF/Excel export.
+- **Balance Sheet** per entity as-of date (assets/liabilities/equity incl. computed Current Year Earnings), balanced indicator (tolerance-based), PDF/Excel export.
+- **Aged Receivables & Aged Payables**: outstanding invoices/bills bucketed by due-date age (Current/1-30/31-60/61-90/90+) per contact with totals, PDF/Excel export.
+- **Group Consolidation** (Hapo Group holding only): Group Summary (6 subsidiaries + group totals + chart), Consolidated P&L and Consolidated Balance Sheet with per-subsidiary columns. Straight aggregation; intercompany elimination is a planned enhancement. Consolidation endpoints reject non-holding entities (400).
+
+### Company Branding (logos) ✅ (tested 100%, 12/12)
+- Emergent object storage (`storage.py`). Per-entity logo upload/replace/remove (owner/admin), shown in entity switcher, sidebar Active Entity card, and All Entities grid.
+- Public branding endpoints (`/api/branding`, `/api/branding/logo`) serve the Hapo Group holding logo on the unauthenticated sign-in page.
+- Authenticated logo retrieval via `?auth=<jwt>` query param for `<img>` tags; group-role users can read subsidiary logos.
+- Settings page at `/settings` (Admin > Company Branding).
+
+### Remaining (P1/P2)
+- Stage 3: Bank accounts CRUD, CSV bank import, reconciliation.
+- Stage 5: Recurring invoices/bills, multi-currency, bank feed rules, quotes→invoice, fixed assets, inventory.
+- Stage 6: Intercompany elimination workflow, currency translation, consolidated cash flow, minority interest.
+- Stage 7: VAT summary, budget vs actual, audit trail viewer, 2FA.
+
 ## Prioritized Backlog (remaining)
 - **P0 Stage 2**: Contacts CRUD; Sales invoices (line items, tax/line, auto-post JE, PDF); Bills (AP); Payments with auto-post.
 - **P1 Stage 3**: Bank accounts CRUD; CSV import; bank reconciliation matching.
