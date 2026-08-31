@@ -3,7 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import client from "../api";
 import { MagnifyingGlass, ClockCounterClockwise } from "@phosphor-icons/react";
 
-const TYPES = ["all", "invoices", "bills", "journal_entries", "quotes", "fixed_assets", "budgets"];
+const TYPES = ["all", "invoices", "bills", "journal_entries", "quotes", "fixed_assets", "budgets", "inventory"];
 const ACTION_COLOR = {
   create: "border-[#009951] text-[#009951]", update: "border-[#002FA7] text-[#002FA7]",
   void: "border-[#E11D48] text-[#E11D48]", dispose: "border-[#D97706] text-[#D97706]",

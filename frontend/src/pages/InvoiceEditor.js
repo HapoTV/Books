@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const plusDays = (d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
-const blankLine = () => ({ key: Math.random().toString(36).slice(2), description: "", quantity: 1, unit_price: "", account_id: "", tax_rate_id: "" });
+const blankLine = () => ({ key: Math.random().toString(36).slice(2), description: "", quantity: 1, unit_price: "", account_id: "", tax_rate_id: "", inventory_item_id: "" });
 
 export default function InvoiceEditor() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -18,6 +18,7 @@ export default function InvoiceEditor() {
   const [contacts, setContacts] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [taxRates, setTaxRates] = useState([]);
+  const [items, setItems] = useState([]);
   const [contactId, setContactId] = useState("");
   const [issueDate, setIssueDate] = useState(today());
   const [dueDate, setDueDate] = useState(plusDays(30));
@@ -28,6 +29,7 @@ export default function InvoiceEditor() {
   useEffect(() => {
     if (!activeEntityId) return;
     client.get(`/entities/${activeEntityId}/contacts`, { params: { type: "customer" } }).then((r) => setContacts(r.data));
+    client.get(`/entities/${activeEntityId}/inventory`).then((r) => setItems(r.data)).catch(() => {});
     client.get(`/entities/${activeEntityId}/accounts`, { params: { include_inactive: false } })
       .then((r) => setAccounts(r.data.filter((a) => a.account_type === "revenue")));
     client.get(`/entities/${activeEntityId}/tax-rates`).then((r) => {
@@ -42,11 +44,15 @@ export default function InvoiceEditor() {
     client.get(`/entities/${activeEntityId}/invoices/${id}`).then((r) => {
       const inv = r.data;
       setContactId(inv.contact_id); setIssueDate(inv.issue_date); setDueDate(inv.due_date); setReference(inv.reference || "");
-      setLines(inv.lines.map((l) => ({ key: l.id, description: l.description, quantity: l.quantity, unit_price: l.unit_price, account_id: l.account_id, tax_rate_id: l.tax_rate_id || "" })));
+      setLines(inv.lines.map((l) => ({ key: l.id, description: l.description, quantity: l.quantity, unit_price: l.unit_price, account_id: l.account_id, tax_rate_id: l.tax_rate_id || "", inventory_item_id: l.inventory_item_id || "" })));
     });
   }, [isEdit, id, activeEntityId]);
 
   const updateLine = (key, field, value) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [field]: value } : l)));
+  const pickItem = (key, itemId) => {
+    const it = items.find((x) => x.id === itemId);
+    setLines((ls) => ls.map((l) => (l.key === key ? { ...l, inventory_item_id: itemId, description: it && !l.description ? it.name : l.description, unit_price: it ? it.sales_price : l.unit_price } : l)));
+  };
   const addLine = () => setLines((ls) => [...ls, blankLine()]);
   const removeLine = (key) => setLines((ls) => (ls.length <= 1 ? ls : ls.filter((l) => l.key !== key)));
 
@@ -59,7 +65,7 @@ export default function InvoiceEditor() {
     contact_id: contactId, issue_date: issueDate, due_date: dueDate, reference, status,
     lines: lines.filter((l) => l.account_id && (parseFloat(l.unit_price) || 0) !== 0).map((l) => ({
       description: l.description, quantity: parseFloat(l.quantity) || 0, unit_price: parseFloat(l.unit_price) || 0,
-      account_id: l.account_id, tax_rate_id: l.tax_rate_id || null,
+      account_id: l.account_id, tax_rate_id: l.tax_rate_id || null, inventory_item_id: l.inventory_item_id || null,
     })),
   });
 
@@ -104,12 +110,13 @@ export default function InvoiceEditor() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-[#E4E4E7] bg-[#F8F9FA]">
-              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[26%]">Description</th>
-              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[22%]">Revenue Account</th>
-              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-right w-[10%]">Qty</th>
-              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-right w-[14%]">Unit Price</th>
-              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[14%]">Tax</th>
-              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-right w-[12%]">Amount</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[16%]">Item</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[20%]">Description</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[18%]">Revenue Account</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-right w-[8%]">Qty</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-right w-[12%]">Unit Price</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left w-[12%]">Tax</th>
+              <th className="px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-right w-[10%]">Amount</th>
               <th className="w-10"></th>
             </tr>
           </thead>
@@ -118,6 +125,12 @@ export default function InvoiceEditor() {
               const net = (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0);
               return (
                 <tr key={l.key} data-testid="invoice-line" className="border-b border-[#F4F4F5]">
+                  <td className="border-r border-[#F4F4F5]">
+                    <select data-testid="line-item" value={l.inventory_item_id} onChange={(e) => pickItem(l.key, e.target.value)} className="cell-input">
+                      <option value="">— none —</option>
+                      {items.map((it) => <option key={it.id} value={it.id}>{it.name}{it.sku ? ` (${it.sku})` : ""} · {it.quantity_on_hand} in stock</option>)}
+                    </select>
+                  </td>
                   <td className="border-r border-[#F4F4F5]"><input data-testid="line-description" value={l.description} onChange={(e) => updateLine(l.key, "description", e.target.value)} placeholder="Item / service" className="cell-input" /></td>
                   <td className="border-r border-[#F4F4F5]">
                     <select data-testid="line-account" value={l.account_id} onChange={(e) => updateLine(l.key, "account_id", e.target.value)} className="cell-input">

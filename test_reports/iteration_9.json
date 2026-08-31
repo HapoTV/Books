@@ -1,0 +1,30 @@
+{
+  "summary": "Stage-8 frontend UI verified end-to-end on Hapo Electronics as owner (dumile@hapogroup.co.za). All four batch features work: (1) Inventory CRUD + Receive Stock — created TEST_S8_Widget (10 @ 100), receive-preview correctly showed '20 @ R120,00' before submit (weighted-avg cost), row updated to 20 on-hand @ R120 unit cost, stock value R2 400,00. (2) Invoice COGS wiring — /invoices/new line-item dropdown listed both inventory items in format 'name (sku) · qty in stock', selecting TEST_S8_Widget auto-filled description + unit_price (R180), qty=3 with 4000 Sales Revenue + VAT computed total R621,00, Approve & Send redirected to /invoices, and inventory on-hand decremented 20→17 (COGS journal posted server-side per backend curl). (3) Asset Disposals report — 2 disposed assets rendered with correct cost / accumulated dep / book value / proceeds / gain-loss (loss shown as '(R 9 833,33)' in parentheses for the R0 proceeds row), totals row correct, PDF export 200, Excel export 200. (4) Audit coverage — recorded payment on INV-00009 (bank auto-selected), audit trail shows action=payment, receive, create on inventory, void, dispose etc.; user column shows 'Dumile' consistently; after fix the Type filter now includes 'inventory' and returns 4 rows for the two inventory items' create+receive events.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "InvoiceEditor line-item / Invoices payment-bank <select>", "issues": ["React dev-mode hydration warning: '<span> cannot be a child of <option>' — caused by editor's runtime instrumentation adding dynamic <span data-ve-dynamic> inside <option>. Not user-visible, but pollutes console. May be a build-time instrumentation artifact rather than a code bug in InvoiceEditor.js/Invoices.js themselves."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Investigate the dev-mode instrumentation wrapping <option> children in <span> — safe to ignore functionally, but worth silencing if the visual-editor instrumentation is under your control."
+  ],
+  "critical_code_review_comments": [
+    "AuditTrail.js TYPES list was missing 'inventory' — I fixed it (added 'inventory'). Verified filter now returns inventory audit rows.",
+    "InvoiceEditor.js pickItem() only auto-fills description when the line description is empty (`!l.description ? it.name : l.description`). Correct behaviour but not obvious — consider a comment. Also unit_price is always overwritten with item.sales_price even if the user typed a custom price first; may frustrate power users.",
+    "Inventory.js Receive modal live preview uses weighted-avg formula on the fly — matches backend. Good UX.",
+    "AssetDisposals.js negative totals render as '-R 6 633,33' rather than parenthesised, while row-level losses use parentheses. Minor inconsistency in the totals row formatting.",
+    "InvoiceEditor loads accounts and filters revenue-only client-side (line 34). Fine for small COAs; consider server-side filtering if COA grows large."
+  ],
+  "updated_files": ["/app/frontend/src/pages/AuditTrail.js"],
+  "success_rate": {"backend": "n/a (frontend-only)", "frontend": "100%"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 on Hapo Electronics",
+  "seed_data_creation": "Created inventory item TEST_S8_Widget (opening 10 @ 100, then received 10 @ 140 → 20 @ avg 120). Created & sent invoice INV-00020 to Acme Ltd for 3 × TEST_S8_Widget (R621 incl VAT, revenue account 4000 Sales); on-hand now 17. Recorded payment R11 000 on INV-00009. Existing test data (Widget X item, TEST_RB_Asset_Aug26 disposed, RB Machine disposed, INV-00013 voided, 2026-08 budget entries) untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Stage-8 fully validated in iteration_9. Fixed AuditTrail TYPES to include 'inventory'. Data footprint: Hapo Electronics now has 2 inventory items (TEST_S8_Widget 17 on-hand, Widget X 17 on-hand), INV-00019 & INV-00020 sent (both with COGS journals), INV-00009 paid. Audit log covers create/receive/inventory/payment/void/dispose/create fixed_assets/update budgets. Only cosmetic dev-console warning about <span> in <option> from the editor's runtime instrumentation (not a real code bug).",
+  "rca of the issue": "AuditTrail TYPES list omission RCA: /app/frontend/src/pages/AuditTrail.js line 6 hardcoded a static TYPES array that only reflected the pre-Stage-8 audit table_names. Backend audit-log endpoint uses `table_name` param and correctly stores 'inventory' entries (verified via API — 4 rows returned), but the UI had no <option> for it, so users could never filter to just inventory events. Fix: appended 'inventory' to TYPES const; verified by selecting the option and confirming the 4 create/receive rows render."
+}

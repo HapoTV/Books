@@ -705,6 +705,7 @@ class InvoiceLineInput(BaseModel):
     unit_price: float = 0
     account_id: str
     tax_rate_id: Optional[str] = None
+    inventory_item_id: Optional[str] = None
 
 
 class InvoiceInput(BaseModel):
@@ -822,6 +823,7 @@ async def _compute_invoice(entity_id: str, lines: List[InvoiceLineInput]):
             "account_code": accounts[l.account_id]["code"], "account_name": accounts[l.account_id]["name"],
             "tax_rate_id": l.tax_rate_id, "tax_rate_percent": rate_pct, "tax_amount": tax,
             "line_total": money(net + tax), "net": net,
+            "inventory_item_id": getattr(l, "inventory_item_id", None),
         })
     return computed, money(subtotal), money(tax_total), money(subtotal + tax_total)
 
@@ -849,15 +851,45 @@ async def _post_invoice_journal(entity_id: str, invoice: dict, user: dict):
             "description": f"VAT on {invoice['invoice_number']}", "contact_id": invoice["contact_id"],
             "tracking_category_id": None,
         })
+    # Inventory COGS: for lines linked to a stock item, post Dr 5000 COGS / Cr 1200 Inventory at cost
+    cogs_acc = await _account_by_code(entity_id, "5000")
+    inv_acc = await _account_by_code(entity_id, "1200")
+    cogs_total = 0.0
+    stock_moves = []
+    for l in invoice["lines"]:
+        iid = l.get("inventory_item_id")
+        if not iid:
+            continue
+        item = await db.inventory_items.find_one({"id": iid, "entity_id": entity_id})
+        if not item:
+            continue
+        cost = money((item.get("unit_cost", 0) or 0) * l["quantity"])
+        stock_moves.append((iid, l["quantity"]))
+        if cost > 0:
+            cogs_total = money(cogs_total + cost)
+    if cogs_total > 0 and cogs_acc and inv_acc:
+        lines.append({
+            "id": str(uuid.uuid4()), "account_id": cogs_acc["id"], "account_code": cogs_acc["code"],
+            "account_name": cogs_acc["name"], "debit": cogs_total, "credit": 0.0,
+            "description": f"COGS on {invoice['invoice_number']}", "contact_id": invoice["contact_id"], "tracking_category_id": None,
+        })
+        lines.append({
+            "id": str(uuid.uuid4()), "account_id": inv_acc["id"], "account_code": inv_acc["code"],
+            "account_name": inv_acc["name"], "debit": 0.0, "credit": cogs_total,
+            "description": f"Inventory reduction {invoice['invoice_number']}", "contact_id": invoice["contact_id"], "tracking_category_id": None,
+        })
+    je_total = money(invoice["total"] + cogs_total)
     je = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "date": invoice["issue_date"],
         "reference": invoice["invoice_number"], "narration": f"Sales invoice {invoice['invoice_number']}",
         "source_type": "invoice", "source_id": invoice["id"], "created_by": user["id"],
         "created_by_name": user.get("full_name"), "status": "posted",
-        "total_debit": invoice["total"], "total_credit": invoice["total"], "lines": lines,
+        "total_debit": je_total, "total_credit": je_total, "lines": lines,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.journal_entries.insert_one({**je})
+    for iid, qty in stock_moves:
+        await db.inventory_items.update_one({"id": iid}, {"$inc": {"quantity_on_hand": -qty}})
     return je["id"]
 
 
@@ -949,6 +981,7 @@ async def send_invoice(entity_id: str, invoice_id: str, user: dict = Depends(cur
         raise HTTPException(status_code=400, detail="Invoice already sent")
     je_id = await _post_invoice_journal(entity_id, inv, user)
     await db.invoices.update_one({"id": invoice_id}, {"$set": {"status": "sent", "journal_entry_id": je_id}})
+    await _audit(entity_id, user, "send", "invoices", invoice_id, inv["invoice_number"], "Marked sent & posted")
     return {"ok": True}
 
 
@@ -994,6 +1027,7 @@ async def record_payment(entity_id: str, invoice_id: str, body: PaymentInput, us
     new_paid = money(inv.get("amount_paid", 0) + amount)
     new_status = "paid" if new_paid >= inv["total"] - 0.001 else "partial"
     await db.invoices.update_one({"id": invoice_id}, {"$set": {"amount_paid": new_paid, "status": new_status}})
+    await _audit(entity_id, user, "payment", "invoices", invoice_id, inv["invoice_number"], f"Received {amount} → {new_status}")
     return {"ok": True, "amount_paid": new_paid, "status": new_status}
 
 
@@ -1306,6 +1340,7 @@ async def _compute_bill(entity_id: str, lines):
             "account_code": accounts[l.account_id]["code"], "account_name": accounts[l.account_id]["name"],
             "tax_rate_id": l.tax_rate_id, "tax_rate_percent": rate_pct, "tax_amount": tax,
             "line_total": money(net + tax), "net": net,
+            "inventory_item_id": getattr(l, "inventory_item_id", None),
         })
     return computed, money(subtotal), money(tax_total), money(subtotal + tax_total)
 
@@ -1425,6 +1460,7 @@ async def approve_bill(entity_id: str, bill_id: str, user: dict = Depends(curren
         raise HTTPException(status_code=400, detail="Bill already approved")
     je_id = await _post_bill_journal(entity_id, b, user)
     await db.bills.update_one({"id": bill_id}, {"$set": {"status": "awaiting", "journal_entry_id": je_id}})
+    await _audit(entity_id, user, "approve", "bills", bill_id, b["bill_number"], "Approved & posted")
     return {"ok": True}
 
 
@@ -1468,6 +1504,7 @@ async def pay_bill(entity_id: str, bill_id: str, body: PaymentInput, user: dict 
     new_paid = money(b.get("amount_paid", 0) + amount)
     new_status = "paid" if new_paid >= b["total"] - 0.001 else "partial"
     await db.bills.update_one({"id": bill_id}, {"$set": {"amount_paid": new_paid, "status": new_status}})
+    await _audit(entity_id, user, "payment", "bills", bill_id, b["bill_number"], f"Paid {amount} → {new_status}")
     return {"ok": True, "amount_paid": new_paid, "status": new_status}
 
 
@@ -2631,34 +2668,35 @@ async def update_quote(entity_id: str, quote_id: str, body: QuoteInput, user: di
     return await db.quotes.find_one({"id": quote_id}, {"_id": 0})
 
 
-async def _set_quote_status(entity_id, quote_id, from_statuses, to_status):
+async def _set_quote_status(entity_id, quote_id, from_statuses, to_status, user):
     qt = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id})
     if not qt:
         raise HTTPException(status_code=404, detail="Quote not found")
     if qt["status"] not in from_statuses:
         raise HTTPException(status_code=400, detail=f"Quote cannot move to {to_status} from {qt['status']}")
     await db.quotes.update_one({"id": quote_id}, {"$set": {"status": to_status}})
+    await _audit(entity_id, user, to_status, "quotes", quote_id, qt["quote_number"], f"Quote → {to_status}")
     return qt
 
 
 @api.post("/entities/{entity_id}/quotes/{quote_id}/send")
 async def send_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "bookkeeper")
-    await _set_quote_status(entity_id, quote_id, ("draft",), "sent")
+    await _set_quote_status(entity_id, quote_id, ("draft",), "sent", user)
     return {"ok": True}
 
 
 @api.post("/entities/{entity_id}/quotes/{quote_id}/accept")
 async def accept_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "bookkeeper")
-    await _set_quote_status(entity_id, quote_id, ("draft", "sent"), "accepted")
+    await _set_quote_status(entity_id, quote_id, ("draft", "sent"), "accepted", user)
     return {"ok": True}
 
 
 @api.post("/entities/{entity_id}/quotes/{quote_id}/decline")
 async def decline_quote(entity_id: str, quote_id: str, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "bookkeeper")
-    await _set_quote_status(entity_id, quote_id, ("draft", "sent"), "declined")
+    await _set_quote_status(entity_id, quote_id, ("draft", "sent"), "declined", user)
     return {"ok": True}
 
 
@@ -2687,6 +2725,7 @@ async def convert_quote(entity_id: str, quote_id: str, user: dict = Depends(curr
     }
     await db.invoices.insert_one({**inv})
     await db.quotes.update_one({"id": quote_id}, {"$set": {"status": "invoiced", "invoice_id": inv["id"]}})
+    await _audit(entity_id, user, "convert", "quotes", quote_id, qt["quote_number"], f"Converted → invoice {number}")
     return {"ok": True, "invoice_id": inv["id"], "invoice_number": number}
 
 
@@ -3141,6 +3180,173 @@ async def budget_variance(entity_id: str, month: Optional[str] = None, user: dic
     tot["net_budget"] = money(tot["revenue_budget"] - tot["expense_budget"])
     tot["net_actual"] = money(tot["revenue_actual"] - tot["expense_actual"])
     return {"month": month, "date_from": date_from, "date_to": date_to, "rows": rows, "totals": tot}
+
+
+# ------------------------- Inventory -------------------------
+class InventoryItemInput(BaseModel):
+    name: str
+    sku: Optional[str] = ""
+    unit_cost: float = 0
+    sales_price: float = 0
+    opening_quantity: float = 0
+
+
+class InventoryReceiveInput(BaseModel):
+    quantity: float
+    unit_cost: float
+    date: str
+    source: str = "payable"  # payable / opening
+    reference: Optional[str] = ""
+
+
+async def _post_inventory_receipt(entity_id, item, qty, unit_cost, dt, source, user):
+    value = money(qty * unit_cost)
+    if value <= 0:
+        return None
+    inv_acc = await _account_by_code(entity_id, "1200")
+    credit_code = "3300" if source == "opening" else "2000"
+    credit_acc = await _account_by_code(entity_id, credit_code)
+    if not inv_acc or not credit_acc:
+        raise HTTPException(status_code=400, detail="Inventory (1200) or offset account missing")
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": dt,
+        "reference": await _next_number(entity_id, db.journal_entries, "STK"),
+        "narration": f"Stock receipt — {item['name']}", "source_type": "inventory", "source_id": item["id"],
+        "created_by": user["id"], "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": value, "total_credit": value,
+        "lines": [
+            {"id": str(uuid.uuid4()), "account_id": inv_acc["id"], "account_code": inv_acc["code"], "account_name": inv_acc["name"],
+             "debit": value, "credit": 0.0, "description": f"Stock in — {item['name']}", "contact_id": None, "tracking_category_id": None},
+            {"id": str(uuid.uuid4()), "account_id": credit_acc["id"], "account_code": credit_acc["code"], "account_name": credit_acc["name"],
+             "debit": 0.0, "credit": value, "description": f"Stock in — {item['name']}", "contact_id": None, "tracking_category_id": None},
+        ],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    return je["id"]
+
+
+@api.get("/entities/{entity_id}/inventory")
+async def list_inventory(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    items = await db.inventory_items.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    for it in items:
+        it["stock_value"] = money((it.get("quantity_on_hand", 0) or 0) * (it.get("unit_cost", 0) or 0))
+    items.sort(key=lambda i: i["name"].lower())
+    return items
+
+
+@api.post("/entities/{entity_id}/inventory")
+async def create_inventory_item(entity_id: str, body: InventoryItemInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="Item name is required")
+    doc = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "name": body.name.strip(), "sku": body.sku or "",
+        "quantity_on_hand": money(body.opening_quantity), "unit_cost": money(body.unit_cost),
+        "sales_price": money(body.sales_price), "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.inventory_items.insert_one({**doc})
+    doc.pop("_id", None)
+    if body.opening_quantity > 0 and body.unit_cost > 0:
+        await _post_inventory_receipt(entity_id, doc, body.opening_quantity, body.unit_cost,
+                                      datetime.now(timezone.utc).date().isoformat(), "opening", user)
+    await _audit(entity_id, user, "create", "inventory", doc["id"], doc["name"], f"Opening {body.opening_quantity} @ {body.unit_cost}")
+    return doc
+
+
+@api.put("/entities/{entity_id}/inventory/{item_id}")
+async def update_inventory_item(entity_id: str, item_id: str, body: InventoryItemInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.inventory_items.find_one({"id": item_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Item not found")
+    await db.inventory_items.update_one({"id": item_id}, {"$set": {
+        "name": body.name.strip(), "sku": body.sku or "", "sales_price": money(body.sales_price)}})
+    await _audit(entity_id, user, "update", "inventory", item_id, body.name.strip(), "Edited item")
+    return await db.inventory_items.find_one({"id": item_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/inventory/{item_id}")
+async def delete_inventory_item(entity_id: str, item_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.inventory_items.delete_one({"id": item_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/inventory/{item_id}/receive")
+async def receive_inventory(entity_id: str, item_id: str, body: InventoryReceiveInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    item = await db.inventory_items.find_one({"id": item_id, "entity_id": entity_id}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    if body.quantity <= 0 or body.unit_cost < 0:
+        raise HTTPException(status_code=400, detail="Quantity must be greater than zero")
+    qoh = money(item.get("quantity_on_hand", 0))
+    old_cost = money(item.get("unit_cost", 0))
+    new_qty = money(qoh + body.quantity)
+    # weighted-average cost
+    new_cost = money(((qoh * old_cost) + (body.quantity * body.unit_cost)) / new_qty) if new_qty > 0 else money(body.unit_cost)
+    await db.inventory_items.update_one({"id": item_id}, {"$set": {"quantity_on_hand": new_qty, "unit_cost": new_cost}})
+    source = body.source if body.source in ("payable", "opening") else "payable"
+    je_id = await _post_inventory_receipt(entity_id, item, body.quantity, body.unit_cost, body.date, source, user)
+    await _audit(entity_id, user, "receive", "inventory", item_id, item["name"], f"+{body.quantity} @ {body.unit_cost} · avg {new_cost}")
+    return {"ok": True, "quantity_on_hand": new_qty, "unit_cost": new_cost, "journal_entry_id": je_id}
+
+
+# ------------------------- Asset Disposal Report -------------------------
+async def _disposal_rows(entity_id, date_from, date_to):
+    q = {"entity_id": entity_id, "status": "disposed"}
+    if date_from or date_to:
+        q["disposal_date"] = {}
+        if date_from:
+            q["disposal_date"]["$gte"] = date_from
+        if date_to:
+            q["disposal_date"]["$lte"] = date_to
+    assets = await db.fixed_assets.find(q, {"_id": 0}).to_list(5000)
+    accts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    rows = []
+    for a in assets:
+        ga = accts.get(a["asset_account_id"])
+        book = money(a["cost"] - a["accumulated_depreciation"])
+        rows.append({
+            "name": a["name"], "account": f"{ga['code']} — {ga['name']}" if ga else "—",
+            "disposal_date": a.get("disposal_date"), "cost": money(a["cost"]),
+            "accumulated_depreciation": money(a["accumulated_depreciation"]), "book_value": book,
+            "proceeds": money(a.get("disposal_proceeds", 0)), "gain_loss": money(a.get("gain_loss", 0)),
+        })
+    rows.sort(key=lambda r: r["disposal_date"] or "")
+    return rows
+
+
+@api.get("/entities/{entity_id}/reports/asset-disposals")
+async def asset_disposals(entity_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rows = await _disposal_rows(entity_id, date_from, date_to)
+    totals = {
+        "cost": money(sum(r["cost"] for r in rows)),
+        "accumulated_depreciation": money(sum(r["accumulated_depreciation"] for r in rows)),
+        "book_value": money(sum(r["book_value"] for r in rows)),
+        "proceeds": money(sum(r["proceeds"] for r in rows)),
+        "gain_loss": money(sum(r["gain_loss"] for r in rows)),
+    }
+    return {"rows": rows, "totals": totals, "date_from": date_from, "date_to": date_to}
+
+
+@api.get("/entities/{entity_id}/reports/asset-disposals/export")
+async def asset_disposals_export(entity_id: str, format: str = Query("pdf"), date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    rows = await _disposal_rows(entity_id, date_from, date_to)
+    headers = ["Asset", "Disposed", "Cost", "Accum. Dep.", "Book Value", "Proceeds", "Gain/(Loss)"]
+    data = [[r["name"], r["disposal_date"], f"{r['cost']:,.2f}", f"{r['accumulated_depreciation']:,.2f}",
+             f"{r['book_value']:,.2f}", f"{r['proceeds']:,.2f}", f"{r['gain_loss']:,.2f}"] for r in rows]
+    sub = f"{entity['name']} · Asset disposals {date_from or 'start'} to {date_to or 'today'}"
+    if format == "excel":
+        return _excel_response(f"asset_disposals_{entity['name']}", headers, data)
+    return _pdf_response("Asset Disposals", sub, headers, data, filename=f"asset_disposals_{entity['name']}", entity=entity)
 
 
 @api.get("/")

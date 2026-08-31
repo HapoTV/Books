@@ -15,6 +15,8 @@ import RecurringBills from "@/pages/RecurringBills";
 import Quotes from "@/pages/Quotes";
 import QuoteEditor from "@/pages/QuoteEditor";
 import FixedAssets from "@/pages/FixedAssets";
+import Inventory from "@/pages/Inventory";
+import AssetDisposals from "@/pages/AssetDisposals";
 import Budget from "@/pages/Budget";
 import AuditTrail from "@/pages/AuditTrail";
 import TrialBalance from "@/pages/TrialBalance";
@@ -75,6 +77,8 @@ function App() {
             <Route path="/quotes/new" element={<Protected><QuoteEditor /></Protected>} />
             <Route path="/quotes/:id" element={<Protected><QuoteEditor /></Protected>} />
             <Route path="/fixed-assets" element={<Protected><FixedAssets /></Protected>} />
+            <Route path="/inventory" element={<Protected><Inventory /></Protected>} />
+            <Route path="/asset-disposals" element={<Protected><AssetDisposals /></Protected>} />
             <Route path="/budget" element={<Protected><Budget /></Protected>} />
             <Route path="/audit-trail" element={<Protected><AuditTrail /></Protected>} />
             <Route path="/trial-balance" element={<Protected><TrialBalance /></Protected>} />

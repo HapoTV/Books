@@ -56,9 +56,14 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Budget vs Actual**: `budgets` collection; GET/PUT budgets + `GET /reports/budget-variance` (revenue/expense budget vs actual per month). Page `/budget` (Reports→Budget vs Actual) with editable inputs + variance.
 - **Audit Trail**: `_audit` helper + `audit_log` collection (schema action/table_name/record_id/label/detail/user_name); logged on invoice/bill create+void, journal create/update/void, quote/asset/budget actions, asset dispose. `GET /audit-log` with search + table_name + date range filters (all verified via curl). Page `/audit-trail` (Admin→Audit Trail).
 
+### Stage 8 batch ✅ (tested 2026-06, iteration_9, 100%)
+- **Inventory Tracking**: `inventory_items` collection (weighted-average cost). CRUD + `/inventory/{id}/receive` (Dr 1200 / Cr 2000 payable or 3300 opening; recomputes avg cost). InvoiceLineInput.inventory_item_id → `_post_invoice_journal` auto-posts COGS (Dr 5000 / Cr 1200 at avg cost) and decrements stock when invoice is sent. Page `/inventory` (Assets→Inventory); item picker on invoice lines auto-fills description + sales price.
+- **Asset Disposals report**: `GET /reports/asset-disposals` (+ export) — proceeds, book value, gain/loss per period. Page `/asset-disposals` (Reports→Asset Disposals) with date range + PDF/Excel.
+- **Full Audit Coverage**: `_audit` extended to invoice/bill payments, invoice send, bill approve, quote status changes + convert, inventory create/receive (on top of Stage-7 create/void). AuditTrail filter now includes `inventory`.
+
 ## Prioritized Backlog (remaining, P1/P2)
-- **P1**: Multi-currency invoicing (exchange_rates); basic inventory (COGS on sale).
-- **P2**: 2FA; Intercompany elimination; asset revaluation; expand audit logging to remaining mutations (payments, quote edits) for full coverage.
+- **P1**: Multi-currency invoicing (exchange_rates table).
+- **P2**: 2FA; Intercompany elimination; asset revaluation; FIFO costing option; per-item stock movement history.
 
 ## Non-blocker tech debt (from code review, iteration_6)
 - Blob download helpers (Bills.openPdf, VATReport.exportFile, Recurring runNow) use raw fetch without `response.ok` check — a 401/500 downloads an error page silently. Prefer axios `responseType:'blob'`.

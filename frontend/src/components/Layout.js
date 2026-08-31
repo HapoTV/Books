@@ -25,6 +25,8 @@ import {
   FileText,
   Cube,
   Target,
+  Package,
+  Coins,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
@@ -41,6 +43,7 @@ const NAV_SECTIONS = [
   ] },
   { label: "Assets", items: [
     { to: "/fixed-assets", label: "Fixed Assets", icon: Cube },
+    { to: "/inventory", label: "Inventory", icon: Package },
   ] },
   { label: "Banking", items: [
     { to: "/banking", label: "Bank & Reconcile", icon: Bank },
@@ -56,6 +59,7 @@ const NAV_SECTIONS = [
     { to: "/cash-flow", label: "Cash Flow", icon: ArrowsDownUp },
     { to: "/vat-report", label: "VAT Summary", icon: Percent },
     { to: "/budget", label: "Budget vs Actual", icon: Target },
+    { to: "/asset-disposals", label: "Asset Disposals", icon: Coins },
     { to: "/aged-receivables", label: "Aged Receivables", icon: ClockCounterClockwise },
     { to: "/aged-payables", label: "Aged Payables", icon: ClockCounterClockwise },
   ] },
