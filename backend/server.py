@@ -864,7 +864,7 @@ async def _post_invoice_journal(entity_id: str, invoice: dict, user: dict):
         if not item:
             continue
         cost = money((item.get("unit_cost", 0) or 0) * l["quantity"])
-        stock_moves.append((iid, l["quantity"]))
+        stock_moves.append((item, l["quantity"], money(item.get("unit_cost", 0) or 0)))
         if cost > 0:
             cogs_total = money(cogs_total + cost)
     if cogs_total > 0 and cogs_acc and inv_acc:
@@ -888,8 +888,10 @@ async def _post_invoice_journal(entity_id: str, invoice: dict, user: dict):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.journal_entries.insert_one({**je})
-    for iid, qty in stock_moves:
-        await db.inventory_items.update_one({"id": iid}, {"$inc": {"quantity_on_hand": -qty}})
+    for item, qty, unit_cost in stock_moves:
+        new_bal = money((item.get("quantity_on_hand", 0) or 0) - qty)
+        await db.inventory_items.update_one({"id": item["id"]}, {"$inc": {"quantity_on_hand": -qty}})
+        await _record_movement(entity_id, item["id"], invoice["issue_date"], "sale", -qty, unit_cost, new_bal, invoice["invoice_number"])
     return je["id"]
 
 
@@ -3189,6 +3191,7 @@ class InventoryItemInput(BaseModel):
     unit_cost: float = 0
     sales_price: float = 0
     opening_quantity: float = 0
+    reorder_level: float = 0
 
 
 class InventoryReceiveInput(BaseModel):
@@ -3197,6 +3200,15 @@ class InventoryReceiveInput(BaseModel):
     date: str
     source: str = "payable"  # payable / opening
     reference: Optional[str] = ""
+
+
+async def _record_movement(entity_id, item_id, dt, mtype, quantity, unit_cost, balance_after, reference=""):
+    await db.stock_movements.insert_one({
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "item_id": item_id, "date": dt,
+        "type": mtype, "quantity": money(quantity), "unit_cost": money(unit_cost),
+        "balance_after": money(balance_after), "reference": reference,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
 
 
 async def _post_inventory_receipt(entity_id, item, qty, unit_cost, dt, source, user):
@@ -3232,8 +3244,33 @@ async def list_inventory(entity_id: str, user: dict = Depends(current_user)):
     items = await db.inventory_items.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
     for it in items:
         it["stock_value"] = money((it.get("quantity_on_hand", 0) or 0) * (it.get("unit_cost", 0) or 0))
+        rl = it.get("reorder_level", 0) or 0
+        it["reorder_level"] = money(rl)
+        it["low_stock"] = rl > 0 and (it.get("quantity_on_hand", 0) or 0) <= rl
     items.sort(key=lambda i: i["name"].lower())
     return items
+
+
+@api.get("/entities/{entity_id}/inventory/low-stock")
+async def low_stock(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    items = await db.inventory_items.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    out = []
+    for it in items:
+        rl = it.get("reorder_level", 0) or 0
+        if rl > 0 and (it.get("quantity_on_hand", 0) or 0) <= rl:
+            out.append({"id": it["id"], "name": it["name"], "sku": it.get("sku", ""),
+                        "quantity_on_hand": it.get("quantity_on_hand", 0), "reorder_level": money(rl)})
+    out.sort(key=lambda i: i["quantity_on_hand"])
+    return out
+
+
+@api.get("/entities/{entity_id}/inventory/{item_id}/movements")
+async def inventory_movements(entity_id: str, item_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    moves = await db.stock_movements.find({"entity_id": entity_id, "item_id": item_id}, {"_id": 0}).to_list(5000)
+    moves.sort(key=lambda m: (m.get("date", ""), m.get("created_at", "")))
+    return moves
 
 
 @api.post("/entities/{entity_id}/inventory")
@@ -3244,13 +3281,17 @@ async def create_inventory_item(entity_id: str, body: InventoryItemInput, user: 
     doc = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "name": body.name.strip(), "sku": body.sku or "",
         "quantity_on_hand": money(body.opening_quantity), "unit_cost": money(body.unit_cost),
-        "sales_price": money(body.sales_price), "created_at": datetime.now(timezone.utc).isoformat(),
+        "sales_price": money(body.sales_price), "reorder_level": money(body.reorder_level),
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.inventory_items.insert_one({**doc})
     doc.pop("_id", None)
-    if body.opening_quantity > 0 and body.unit_cost > 0:
-        await _post_inventory_receipt(entity_id, doc, body.opening_quantity, body.unit_cost,
-                                      datetime.now(timezone.utc).date().isoformat(), "opening", user)
+    if body.opening_quantity > 0:
+        if body.unit_cost > 0:
+            await _post_inventory_receipt(entity_id, doc, body.opening_quantity, body.unit_cost,
+                                          datetime.now(timezone.utc).date().isoformat(), "opening", user)
+        await _record_movement(entity_id, doc["id"], datetime.now(timezone.utc).date().isoformat(),
+                               "opening", body.opening_quantity, body.unit_cost, body.opening_quantity, "Opening balance")
     await _audit(entity_id, user, "create", "inventory", doc["id"], doc["name"], f"Opening {body.opening_quantity} @ {body.unit_cost}")
     return doc
 
@@ -3262,7 +3303,8 @@ async def update_inventory_item(entity_id: str, item_id: str, body: InventoryIte
     if not existing:
         raise HTTPException(status_code=404, detail="Item not found")
     await db.inventory_items.update_one({"id": item_id}, {"$set": {
-        "name": body.name.strip(), "sku": body.sku or "", "sales_price": money(body.sales_price)}})
+        "name": body.name.strip(), "sku": body.sku or "", "sales_price": money(body.sales_price),
+        "reorder_level": money(body.reorder_level)}})
     await _audit(entity_id, user, "update", "inventory", item_id, body.name.strip(), "Edited item")
     return await db.inventory_items.find_one({"id": item_id}, {"_id": 0})
 
@@ -3292,6 +3334,7 @@ async def receive_inventory(entity_id: str, item_id: str, body: InventoryReceive
     await db.inventory_items.update_one({"id": item_id}, {"$set": {"quantity_on_hand": new_qty, "unit_cost": new_cost}})
     source = body.source if body.source in ("payable", "opening") else "payable"
     je_id = await _post_inventory_receipt(entity_id, item, body.quantity, body.unit_cost, body.date, source, user)
+    await _record_movement(entity_id, item_id, body.date, "receipt", body.quantity, body.unit_cost, new_qty, body.reference or "Stock receipt")
     await _audit(entity_id, user, "receive", "inventory", item_id, item["name"], f"+{body.quantity} @ {body.unit_cost} · avg {new_cost}")
     return {"ok": True, "quantity_on_hand": new_qty, "unit_cost": new_cost, "journal_entry_id": je_id}
 

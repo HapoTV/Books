@@ -10,6 +10,8 @@ import {
   Receipt,
   ChartBar,
   ArrowUpRight,
+  Package,
+  Warning,
 } from "@phosphor-icons/react";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell } from "recharts";
 import { Link } from "react-router-dom";
@@ -18,6 +20,7 @@ export default function Dashboard() {
   const { activeEntity, activeEntityId } = useAuth();
   const [summary, setSummary] = useState(null);
   const [recent, setRecent] = useState([]);
+  const [lowStock, setLowStock] = useState([]);
 
   useEffect(() => {
     if (!activeEntityId) return;
@@ -26,6 +29,7 @@ export default function Dashboard() {
     client
       .get(`/entities/${activeEntityId}/journal-entries`)
       .then((r) => setRecent(r.data.slice(0, 6)));
+    client.get(`/entities/${activeEntityId}/inventory/low-stock`).then((r) => setLowStock(r.data)).catch(() => setLowStock([]));
   }, [activeEntityId]);
 
   const cards = summary
@@ -95,6 +99,25 @@ export default function Dashboard() {
           );
         })}
       </div>
+
+      {/* Low stock alerts */}
+      {lowStock.length > 0 && (
+        <div className="bg-white border border-[#D97706] mt-4" data-testid="low-stock-panel">
+          <div className="flex items-center gap-2 px-6 py-4 border-b border-[#F4F4F5]">
+            <Warning size={18} weight="fill" className="text-[#D97706]" />
+            <span className="text-xs uppercase tracking-wider text-[#D97706] font-semibold">Low Stock — {lowStock.length} item{lowStock.length > 1 ? "s" : ""} at or below reorder level</span>
+            <Link to="/inventory" className="ml-auto text-xs text-[#002FA7] font-semibold hover:underline" data-testid="low-stock-view">Manage →</Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+            {lowStock.map((it) => (
+              <div key={it.id} data-testid={`low-stock-${it.id}`} className="flex items-center justify-between px-6 py-3 border-b border-r border-[#F4F4F5]">
+                <div className="flex items-center gap-2"><Package size={15} weight="bold" className="text-[#A1A1AA]" /><span className="text-sm font-medium">{it.name}</span>{it.sku && <span className="text-xs text-[#A1A1AA] font-mono-plex">{it.sku}</span>}</div>
+                <span className="text-sm tabular"><span className="text-[#E11D48] font-semibold">{it.quantity_on_hand}</span> <span className="text-[#A1A1AA]">/ {it.reorder_level}</span></span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Net income + chart */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mt-4">

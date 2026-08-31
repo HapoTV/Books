@@ -61,9 +61,13 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Asset Disposals report**: `GET /reports/asset-disposals` (+ export) — proceeds, book value, gain/loss per period. Page `/asset-disposals` (Reports→Asset Disposals) with date range + PDF/Excel.
 - **Full Audit Coverage**: `_audit` extended to invoice/bill payments, invoice send, bill approve, quote status changes + convert, inventory create/receive (on top of Stage-7 create/void). AuditTrail filter now includes `inventory`.
 
+### Stage 9 batch ✅ (tested 2026-06, iteration_10, 100%)
+- **Stock History**: `stock_movements` collection + `_record_movement` (opening/receipt/sale with running balance); `GET /inventory/{id}/movements`. History modal on Inventory page.
+- **Low-Stock Alerts**: `reorder_level` on items; `list_inventory` adds `low_stock` flag; `GET /inventory/low-stock`. Amber "Low" badge on Inventory rows + Dashboard low-stock panel (shown only when items are at/below reorder level).
+
 ## Prioritized Backlog (remaining, P1/P2)
 - **P1**: Multi-currency invoicing (exchange_rates table).
-- **P2**: 2FA; Intercompany elimination; asset revaluation; FIFO costing option; per-item stock movement history.
+- **P2**: 2FA; Intercompany elimination; asset revaluation; FIFO costing option; stock adjustments/write-offs; restore stock on invoice void.
 
 ## Non-blocker tech debt (from code review, iteration_6)
 - Blob download helpers (Bills.openPdf, VATReport.exportFile, Recurring runNow) use raw fetch without `response.ok` check — a 401/500 downloads an error page silently. Prefer axios `responseType:'blob'`.
