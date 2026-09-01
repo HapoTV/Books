@@ -130,4 +130,10 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Two-Factor Auth (email OTP)**: per-user `twofa_enabled`; login returns `{twofa_required}` and emails a 6-digit code (sha256-hashed in `otp_codes`, 10-min expiry, max 5 attempts). `POST /auth/2fa/verify` completes login; `POST /auth/2fa/toggle`. Login OTP step + Settings toggle (TwoFactorSection).
 - **Contacts**: added `contact_person` + `postal_address` (name = Company Name; VAT = tax_number); CSV import (`POST /entities/{id}/contacts/import` + client `parseContactsCsv` + "Import CSV" button); delete now blocks with a clear message when linked to invoices OR bills.
 
+### Stage 18 batch ✅ (2026-06, iteration_18) — Reconcile All, Learned Categories, Receipt Vault, Contact CSV template
+- **Reconcile All**: `POST /entities/{id}/bank-accounts/{bank_id}/reconcile-all` auto-matches every unreconciled txn with an exact-amount ledger match (one-match-per-JE, `_best_bank_match`). Green "Reconcile All" button on the Reconcile view.
+- **Learned Categories**: `category_memory` collection (`_desc_tokens`/`_record_category_memory`/`_learned_account`). `categorize_transaction` records the choice; `list_bank_transactions` surfaces a "(learned)" account suggestion instantly; `ai_categorize` returns `source:"memory"` (no AI) for known descriptions, `source:"ai"` otherwise.
+- **Receipt Vault + camera**: `ai_extract_receipt` stores the receipt image/PDF in object storage after a successful read and returns `receipt_key`; `GET /entities/{id}/receipts/file?key=` serves it (entity-scoped). `receipt_key` persists on expenses & bills; paperclip button on Bills rows opens it. `CameraCaptureModal` (getUserMedia) enables phone/laptop camera capture; "Use Camera" button on Bills.
+- **Contact CSV template**: "Template" button on Contacts downloads a ready-to-fill `contacts_template.csv`.
+
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities) — 2FA DISABLED. See test_credentials.md.

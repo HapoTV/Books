@@ -45,6 +45,14 @@ export default function Contacts() {
   };
   useEffect(load, [activeEntityId]);
 
+  const downloadTemplate = () => {
+    const header = "Company Name,Contact Person,Type,Email,Phone,Billing Address,Postal Address,VAT Number";
+    const sample = 'Acme (Pty) Ltd,Jane Smith,customer,jane@acme.co.za,011 555 0100,"12 Main Rd, Sandton","PO Box 1, Sandton 2196",4900123456';
+    const blob = new Blob([header + "\n" + sample + "\n"], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "contacts_template.csv"; a.click();
+  };
+
   const onCsv = async (e) => {
     const f = e.target.files?.[0];
     e.target.value = "";
@@ -91,6 +99,9 @@ export default function Contacts() {
         {canEdit && (
           <div className="flex items-center gap-2">
             <input ref={csvRef} type="file" accept=".csv,text/csv" className="hidden" onChange={onCsv} data-testid="contact-csv-input" />
+            <button onClick={downloadTemplate} data-testid="download-template-button" className="flex items-center gap-1.5 text-sm font-medium px-3 py-2.5 border border-[#E4E4E7] hover:bg-[#F8F9FA] transition-colors duration-150">
+              Template
+            </button>
             <button onClick={() => csvRef.current?.click()} data-testid="import-contacts-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150">
               <UploadSimple size={16} weight="bold" /> Import CSV
             </button>

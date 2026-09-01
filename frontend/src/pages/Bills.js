@@ -2,10 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { API, zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
-import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf, Sparkle } from "@phosphor-icons/react";
+import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf, Sparkle, Camera, Paperclip } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import AiBillImportModal from "../components/AiBillImportModal";
 import ScanReceiptModal from "../components/ScanReceiptModal";
+import CameraCaptureModal from "../components/CameraCaptureModal";
 
 const STATUS = ["all", "draft", "awaiting", "partial", "paid", "void"];
 
@@ -26,6 +27,7 @@ export default function Bills() {
   const [receiptExtraction, setReceiptExtraction] = useState(null);
   const [scanning, setScanning] = useState(false);
   const receiptRef = useRef(null);
+  const [showCamera, setShowCamera] = useState(false);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
@@ -66,9 +68,7 @@ export default function Bills() {
     }
   };
 
-  const onPickReceipt = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
+  const processReceiptFile = async (f) => {
     if (!f) return;
     setAiFileName(f.name);
     setScanning(true);
@@ -82,6 +82,12 @@ export default function Bills() {
     } finally {
       setScanning(false);
     }
+  };
+
+  const onPickReceipt = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    processReceiptFile(f);
   };
 
   const approve = async (b) => {
@@ -98,6 +104,12 @@ export default function Bills() {
     fetch(`${API}/entities/${activeEntityId}/bills/${b.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
       .then((r) => r.blob()).then((blob) => window.open(URL.createObjectURL(blob), "_blank"));
   };
+  const viewReceipt = (b) => {
+    const token = localStorage.getItem("hapo_token");
+    fetch(`${API}/entities/${activeEntityId}/receipts/file?key=${encodeURIComponent(b.receipt_key)}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
+      .then((r) => r.blob()).then((blob) => window.open(URL.createObjectURL(blob), "_blank"))
+      .catch(() => toast.error("Could not open the receipt."));
+  };
 
   return (
     <div className="p-8">
@@ -113,6 +125,9 @@ export default function Bills() {
             <input ref={receiptRef} type="file" accept="image/*,application/pdf" capture="environment" className="hidden" onChange={onPickReceipt} data-testid="scan-receipt-file-input" />
             <button onClick={() => receiptRef.current?.click()} disabled={scanning} data-testid="scan-receipt-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150 disabled:opacity-50">
               <Sparkle size={16} weight="fill" /> {scanning ? "Reading receipt…" : "Scan Receipt"}
+            </button>
+            <button onClick={() => setShowCamera(true)} disabled={scanning} data-testid="camera-receipt-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150 disabled:opacity-50">
+              <Camera size={16} weight="fill" /> Use Camera
             </button>
             <button onClick={() => fileRef.current?.click()} disabled={extracting} data-testid="ai-import-bill-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150 disabled:opacity-50">
               <Sparkle size={16} weight="fill" /> {extracting ? "Reading PDF…" : "Import from PDF"}
@@ -159,6 +174,9 @@ export default function Bills() {
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
                       <button onClick={() => openPdf(b)} data-testid={`bill-pdf-${b.bill_number}`} className="p-1.5 hover:bg-[#E4E4E7]" title="PDF"><FilePdf size={15} weight="bold" /></button>
+                      {b.receipt_key && (
+                        <button onClick={() => viewReceipt(b)} data-testid={`bill-receipt-${b.bill_number}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#009951]" title="View attached receipt"><Paperclip size={15} weight="bold" /></button>
+                      )}
                       {canEdit && b.status === "draft" && (
                         <>
                           <Link to={`/bills/${b.id}`} data-testid={`edit-bill-${b.bill_number}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#002FA7] text-xs font-semibold">Edit</Link>
@@ -191,6 +209,12 @@ export default function Bills() {
           fileName={aiFileName}
           onClose={() => setAiExtraction(null)}
           onDone={() => { setAiExtraction(null); setStatus("draft"); load(); }}
+        />
+      )}
+      {showCamera && (
+        <CameraCaptureModal
+          onClose={() => setShowCamera(false)}
+          onCapture={(file) => { setShowCamera(false); processReceiptFile(file); }}
         />
       )}
       {receiptExtraction && (

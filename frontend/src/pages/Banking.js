@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
-import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash, Gear, FilePdf, Stack } from "@phosphor-icons/react";
+import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash, Gear, FilePdf, Stack, CheckCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function Banking() {
@@ -247,6 +247,17 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
   React.useEffect(() => () => { mountedRef.current = false; }, []);
 
   const loadBatches = () => client.get(`/entities/${entityId}/bank-accounts/${bank.id}/batches`).then((r) => setBatches(r.data));
+  const [reconciling, setReconciling] = useState(false);
+  const reconcileAll = async () => {
+    setReconciling(true);
+    try {
+      const { data } = await client.post(`/entities/${entityId}/bank-accounts/${bank.id}/reconcile-all`);
+      if (data.matched > 0) toast.success(`Auto-matched ${data.matched} transaction${data.matched === 1 ? "" : "s"}`);
+      else toast.info("No confident matches found to auto-reconcile.");
+      load();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+    finally { setReconciling(false); }
+  };
   const deleteBatch = async (b) => {
     if (!window.confirm(`Delete "${b.statement_name}" (${b.count} transactions)? This also removes any journal entries created from them.`)) return;
     try {
@@ -318,6 +329,7 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
             <input ref={pdfRef} type="file" accept="application/pdf" className="hidden" onChange={onPdf} data-testid="bank-pdf-input" />
             <button onClick={() => pdfRef.current?.click()} disabled={extracting} data-testid="import-bank-pdf" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] disabled:opacity-50"><Sparkle size={16} weight="fill" /> {extracting ? "Reading…" : "Import PDF"}</button>
             <button onClick={() => fileRef.current?.click()} data-testid="import-bank-csv" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 text-white" style={{ background: "var(--brand)" }}><UploadSimple size={16} weight="bold" /> Import CSV</button>
+            <button onClick={reconcileAll} disabled={reconciling} data-testid="reconcile-all" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#009951] hover:bg-[#007a41] text-white disabled:opacity-50"><CheckCircle size={16} weight="bold" /> {reconciling ? "Matching…" : "Reconcile All"}</button>
             <button onClick={() => { setShowStatements(true); loadBatches(); }} data-testid="manage-statements" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#E4E4E7] hover:bg-[#F8F9FA]"><Stack size={16} weight="bold" /> Statements</button>
           </div>
         )}

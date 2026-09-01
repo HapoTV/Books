@@ -1608,6 +1608,8 @@ class BillInput(BaseModel):
     status: str = "draft"  # draft/awaiting
     order_number: Optional[str] = ""
     notes: Optional[str] = ""
+    receipt_key: Optional[str] = None
+    receipt_content_type: Optional[str] = None
     lines: List[BillLineInput]
 
 
@@ -1831,6 +1833,8 @@ class ExpenseInput(BaseModel):
     amount: float  # gross (incl. VAT)
     tax_percent: float = 0
     description: Optional[str] = ""
+    receipt_key: Optional[str] = None
+    receipt_content_type: Optional[str] = None
 
 
 async def _suggest_expense_account(entity_id: str, text: str):
@@ -1881,6 +1885,14 @@ async def ai_extract_receipt(entity_id: str, file: UploadFile = File(...), user:
     parsed = _parse_json_block(raw)
     if not parsed:
         raise HTTPException(status_code=422, detail="The AI could not read this receipt.")
+    # Receipt Vault: store the original only after a successful read (avoids orphaned blobs)
+    receipt_key = None
+    try:
+        receipt_key = f"{APP_NAME}/receipts/{entity_id}/{uuid.uuid4()}{suffix}"
+        await asyncio.to_thread(put_object, receipt_key, data, ct)
+    except Exception as e:
+        logger.error("Receipt store failed: %s", e)
+        receipt_key = None
 
     def _num(v):
         try:
@@ -1913,7 +1925,21 @@ async def ai_extract_receipt(entity_id: str, file: UploadFile = File(...), user:
         "subtotal": _num(parsed.get("subtotal")), "tax_total": _num(parsed.get("tax_total")), "total": _num(parsed.get("total")),
         "suggested_expense_account_id": (sugg or {}).get("id"),
         "suggested_expense_account_name": f"{sugg['code']} — {sugg['name']}" if sugg else None,
+        "receipt_key": receipt_key, "receipt_content_type": ct if receipt_key else None,
     }
+
+
+@api.get("/entities/{entity_id}/receipts/file")
+async def get_receipt_file(entity_id: str, key: str, user: dict = Depends(current_user)):
+    """Serve a stored receipt image/PDF for viewing (Receipt Vault)."""
+    await require_entity_access(user, entity_id)
+    if not key.startswith(f"{APP_NAME}/receipts/{entity_id}/"):
+        raise HTTPException(status_code=400, detail="Invalid receipt key")
+    try:
+        data, ct = get_object(key)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Receipt not found")
+    return Response(content=data, media_type=ct)
 
 
 @api.post("/entities/{entity_id}/expenses")
@@ -1942,6 +1968,7 @@ async def create_expense(entity_id: str, body: ExpenseInput, user: dict = Depend
         "narration": desc, "source_type": "expense", "source_id": None,
         "created_by": user["id"], "created_by_name": user.get("full_name"), "status": "posted",
         "total_debit": money(sum(r[1] for r in rows)), "total_credit": money(sum(r[2] for r in rows)),
+        "receipt_key": body.receipt_key, "receipt_content_type": body.receipt_content_type,
         "lines": [{"id": str(uuid.uuid4()), "account_id": a["id"], "account_code": a["code"], "account_name": a["name"],
                    "debit": money(d), "credit": money(c), "description": desc, "contact_id": None, "tracking_category_id": None}
                   for (a, d, c) in rows],
@@ -1967,6 +1994,7 @@ async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(curr
         "bill_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
         "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0), "reference": body.reference or "",
         "order_number": body.order_number or "", "notes": body.notes or "",
+        "receipt_key": body.receipt_key, "receipt_content_type": body.receipt_content_type,
         "status": body.status if body.status in ("draft", "awaiting") else "draft",
         "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
         "amount_paid": 0.0, "journal_entry_id": None, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -2803,6 +2831,40 @@ async def reset_entity_data(entity_id: str, body: ResetDataInput, user: dict = D
     return {"ok": True, "deleted": result}
 
 
+_CAT_STOP = {"the", "and", "for", "payment", "payments", "from", "card", "purchase", "cheque",
+             "pos", "debit", "credit", "order", "ref", "fee", "fees", "immediate", "real", "time",
+             "transfer", "eft", "declined", "insuff", "funds", "www", "com", "zaf", "usa"}
+
+
+def _desc_tokens(desc):
+    toks = [w for w in re.split(r"[^a-z0-9]+", (desc or "").lower())
+            if len(w) > 3 and w not in _CAT_STOP and not w.isdigit()]
+    return toks[:6]
+
+
+async def _record_category_memory(entity_id, description, account_id, direction):
+    for tok in set(_desc_tokens(description)):
+        await db.category_memory.update_one(
+            {"entity_id": entity_id, "token": tok, "direction": direction, "account_id": account_id},
+            {"$inc": {"count": 1}, "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}},
+            upsert=True)
+
+
+async def _learned_account(entity_id, description, direction):
+    toks = _desc_tokens(description)
+    if not toks:
+        return None
+    rows = await db.category_memory.find(
+        {"entity_id": entity_id, "direction": direction, "token": {"$in": toks}}, {"_id": 0}).to_list(500)
+    if not rows:
+        return None
+    tally = {}
+    for r in rows:
+        tally[r["account_id"]] = tally.get(r["account_id"], 0) + r.get("count", 1)
+    best = max(tally, key=tally.get)
+    return await db.chart_of_accounts.find_one({"id": best, "entity_id": entity_id}, {"_id": 0})
+
+
 def _best_bank_match(txn, candidates, used_ids):
     """Pick the single best ledger entry that reconciles this bank txn.
     Requires an exact amount match; ranks by reference appearing in the
@@ -2852,6 +2914,18 @@ async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[
             je_map[je["id"]] = je.get("reference")
     rules = await db.bank_rules.find({"entity_id": entity_id}, {"_id": 0}).to_list(500)
     r_accts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    # Learned categories: preload token→account tallies once (fast, no AI)
+    mem = {}
+    for mr in await db.category_memory.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000):
+        mem.setdefault((mr["direction"], mr["token"]), {})[mr["account_id"]] = mr.get("count", 1)
+
+    def learned_acct_id(desc, direction):
+        tally = {}
+        for tk in _desc_tokens(desc):
+            for aid, c in mem.get((direction, tk), {}).items():
+                tally[aid] = tally.get(aid, 0) + c
+        return max(tally, key=tally.get) if tally else None
+
     # ---- Auto-reconcile: build match candidates for this bank's GL account ----
     ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
     gl_id = ba["gl_account_id"] if ba else None
@@ -2877,8 +2951,14 @@ async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[
             t["suggested_account_id"] = a["id"]
             t["suggested_account_name"] = f"{a['code']} — {a['name']}"
         else:
-            t["suggested_account_id"] = None
-            t["suggested_account_name"] = None
+            laid = learned_acct_id(t.get("description"), t["direction"]) if t.get("status") != "matched" else None
+            if laid and laid in r_accts:
+                a = r_accts[laid]
+                t["suggested_account_id"] = a["id"]
+                t["suggested_account_name"] = f"{a['code']} — {a['name']} (learned)"
+            else:
+                t["suggested_account_id"] = None
+                t["suggested_account_name"] = None
         t["suggested_match"] = None
         if t.get("status") != "matched":
             t["suggested_match"] = _best_bank_match(t, candidates, used_ids)
@@ -2944,6 +3024,41 @@ async def unmatch_transaction(entity_id: str, txn_id: str, user: dict = Depends(
     return {"ok": True}
 
 
+@api.post("/entities/{entity_id}/bank-accounts/{bank_id}/reconcile-all")
+async def reconcile_all(entity_id: str, bank_id: str, user: dict = Depends(current_user)):
+    """One-click: auto-match every unreconciled transaction that has a confident
+    (exact-amount) ledger match, respecting one-match-per-entry."""
+    await require_entity_access(user, entity_id, "bookkeeper")
+    ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
+    if not ba:
+        raise HTTPException(status_code=404, detail="Bank account not found")
+    gl_id = ba["gl_account_id"]
+    used = await db.bank_transactions.find(
+        {"bank_account_id": bank_id, "matched_journal_entry_id": {"$ne": None}},
+        {"matched_journal_entry_id": 1}).to_list(20000)
+    used_ids = {u["matched_journal_entry_id"] for u in used}
+    candidates = []
+    for e in await db.journal_entries.find(
+            {"entity_id": entity_id, "status": "posted", "lines.account_id": gl_id}, {"_id": 0}).to_list(20000):
+        line = next((l for l in e["lines"] if l["account_id"] == gl_id), None)
+        if line:
+            candidates.append({"id": e["id"], "date": e.get("date", ""), "reference": e.get("reference"),
+                               "narration": e.get("narration"), "source_type": e.get("source_type"),
+                               "debit": line.get("debit", 0), "credit": line.get("credit", 0)})
+    txns = await db.bank_transactions.find(
+        {"bank_account_id": bank_id, "entity_id": entity_id, "status": {"$ne": "matched"}}, {"_id": 0}).to_list(20000)
+    txns.sort(key=lambda t: t["date"])
+    matched = 0
+    for t in txns:
+        m = _best_bank_match(t, candidates, used_ids)
+        if m:
+            await db.bank_transactions.update_one(
+                {"id": t["id"]}, {"$set": {"status": "matched", "matched_journal_entry_id": m["journal_entry_id"]}})
+            used_ids.add(m["journal_entry_id"])
+            matched += 1
+    return {"matched": matched}
+
+
 @api.post("/entities/{entity_id}/bank-transactions/{txn_id}/ai-categorize")
 async def ai_categorize_transaction(entity_id: str, txn_id: str, user: dict = Depends(current_user)):
     """Smart Categorise: ask Gemini to pick the best expense/income account for a
@@ -2952,6 +3067,11 @@ async def ai_categorize_transaction(entity_id: str, txn_id: str, user: dict = De
     txn = await db.bank_transactions.find_one({"id": txn_id, "entity_id": entity_id})
     if not txn:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    # Learned first: if we've categorised similar descriptions before, reuse it instantly (no AI)
+    learned = await _learned_account(entity_id, txn.get("description"), txn["direction"])
+    if learned:
+        return {"account_id": learned["id"], "account_code": learned["code"], "account_name": learned["name"],
+                "label": f"{learned['code']} — {learned['name']}", "source": "memory"}
     kind = "expense" if txn["direction"] == "out" else "revenue"
     accts = await db.chart_of_accounts.find(
         {"entity_id": entity_id, "account_type": kind}, {"_id": 0}).to_list(1000)
@@ -2974,7 +3094,7 @@ async def ai_categorize_transaction(entity_id: str, txn_id: str, user: dict = De
     if not acct:
         acct = accts[0]
     return {"account_id": acct["id"], "account_code": acct["code"], "account_name": acct["name"],
-            "label": f"{acct['code']} — {acct['name']}"}
+            "label": f"{acct['code']} — {acct['name']}", "source": "ai"}
 
 
 @api.post("/entities/{entity_id}/bank-transactions/{txn_id}/categorize")
@@ -3006,6 +3126,7 @@ async def categorize_transaction(entity_id: str, txn_id: str, body: CategorizeIn
     }
     await db.journal_entries.insert_one({**je})
     await db.bank_transactions.update_one({"id": txn_id}, {"$set": {"status": "matched", "matched_journal_entry_id": je["id"]}})
+    await _record_category_memory(entity_id, txn.get("description"), body.account_id, txn["direction"])
     return {"ok": True, "journal_entry_id": je["id"]}
 
 

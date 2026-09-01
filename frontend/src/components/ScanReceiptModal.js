@@ -35,6 +35,7 @@ export default function ScanReceiptModal({ extraction, entityId, suppliers, expe
         date: issueDate, supplier_name: supplierName,
         expense_account_id: expenseAccount, payment_account_id: payAccount,
         amount: Number(amount), tax_percent: Number(taxPercent), description: supplierName || "Receipt expense",
+        receipt_key: extraction.receipt_key || null, receipt_content_type: extraction.receipt_content_type || null,
       });
       toast.success("Expense recorded & posted to the ledger");
       onDone();
@@ -56,6 +57,7 @@ export default function ScanReceiptModal({ extraction, entityId, suppliers, expe
         contact_id: cid, bill_number: extraction.invoice_number || "", issue_date: issueDate,
         due_date: extraction.due_date || issueDate, currency: extraction.currency || "ZAR", exchange_rate: 1.0,
         reference: "Receipt scan", status: "draft",
+        receipt_key: extraction.receipt_key || null, receipt_content_type: extraction.receipt_content_type || null,
         lines: (lines.length ? lines : [{ description: supplierName || "Receipt", quantity: 1, unit_price: total, tax_percent: 0 }])
           .map((l) => ({ description: l.description, quantity: parseFloat(l.quantity) || 1, unit_price: parseFloat(l.unit_price) || 0, account_id: expenseAccount, tax_rate_id: matchTax(l.tax_percent) })),
       });
@@ -82,6 +84,11 @@ export default function ScanReceiptModal({ extraction, entityId, suppliers, expe
         </div>
 
         <div className="p-6 space-y-4">
+          {extraction.receipt_key && (
+            <div className="flex items-center gap-2 text-xs bg-[#F0FDF4] border border-[#BBF7D0] text-[#009951] px-3 py-2" data-testid="receipt-attached-note">
+              <Receipt size={14} weight="fill" /> Receipt image saved & will be attached for your records.
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Supplier / Retailer"><input data-testid="receipt-supplier" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
             <Field label="Date"><input data-testid="receipt-date" type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
