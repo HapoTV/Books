@@ -22,8 +22,23 @@ export default function BillEditor() {
   const [issueDate, setIssueDate] = useState(today());
   const [dueDate, setDueDate] = useState(plusDays(30));
   const [reference, setReference] = useState("");
+  const [currency, setCurrency] = useState("ZAR");
+  const [exchangeRate, setExchangeRate] = useState(1);
   const [lines, setLines] = useState([blankLine()]);
   const [saving, setSaving] = useState(false);
+
+  const CUR = { ZAR: "R", USD: "$", EUR: "€", GBP: "£" };
+  const fmt = (n) => `${CUR[currency] || ""}${zarPlain(n)}`;
+  const changeCurrency = async (cur) => {
+    setCurrency(cur);
+    if (cur === "ZAR") { setExchangeRate(1); return; }
+    try {
+      const r = await client.get(`/entities/${activeEntityId}/fx-rate`, { params: { currency: cur } });
+      setExchangeRate(r.data.rate);
+      toast.success(`Live rate ${cur}→ZAR ${r.data.rate} (${r.data.date})`);
+    } catch (e) { setExchangeRate(""); toast.error("Couldn't fetch a live rate — enter the ZAR rate manually."); }
+  };
+  const rateInvalid = currency !== "ZAR" && !(parseFloat(exchangeRate) > 0);
 
   useEffect(() => {
     if (!activeEntityId) return;
@@ -42,6 +57,7 @@ export default function BillEditor() {
     client.get(`/entities/${activeEntityId}/bills/${id}`).then((r) => {
       const b = r.data;
       setContactId(b.contact_id); setIssueDate(b.issue_date); setDueDate(b.due_date); setReference(b.reference || "");
+      setCurrency(b.currency || "ZAR"); setExchangeRate(b.exchange_rate || 1);
       setLines(b.lines.map((l) => ({ key: l.id, description: l.description, quantity: l.quantity, unit_price: l.unit_price, account_id: l.account_id, tax_rate_id: l.tax_rate_id || "" })));
     });
   }, [isEdit, id, activeEntityId]);
@@ -57,6 +73,7 @@ export default function BillEditor() {
 
   const build = (status) => ({
     contact_id: contactId, issue_date: issueDate, due_date: dueDate, reference, status,
+    currency, exchange_rate: parseFloat(exchangeRate) || 1,
     lines: lines.filter((l) => l.account_id && (parseFloat(l.unit_price) || 0) !== 0).map((l) => ({
       description: l.description, quantity: parseFloat(l.quantity) || 0, unit_price: parseFloat(l.unit_price) || 0,
       account_id: l.account_id, tax_rate_id: l.tax_rate_id || null,
@@ -98,6 +115,18 @@ export default function BillEditor() {
         </div>
         <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Bill Date</label><input data-testid="bill-issue-date" type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
         <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Due Date</label><input data-testid="bill-due-date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
+        <div>
+          <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Currency</label>
+          <select data-testid="bill-currency" value={currency} onChange={(e) => changeCurrency(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein">
+            {["ZAR", "USD", "EUR", "GBP"].map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+        {currency !== "ZAR" && (
+          <div>
+            <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Rate → ZAR</label>
+            <input data-testid="bill-rate" type="number" step="0.0001" min="0" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein num" />
+          </div>
+        )}
       </div>
 
       <div className="bg-white border border-[#E4E4E7] border-t-0">
@@ -133,7 +162,7 @@ export default function BillEditor() {
                       {taxRates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                     </select>
                   </td>
-                  <td className="border-r border-[#F4F4F5] px-3 text-sm text-right tabular">{zar(net)}</td>
+                  <td className="border-r border-[#F4F4F5] px-3 text-sm text-right tabular">{fmt(net)}</td>
                   <td className="text-center"><button onClick={() => removeLine(l.key)} data-testid="remove-bill-line" disabled={lines.length <= 1} className="p-1.5 text-[#A1A1AA] hover:text-[#E11D48] disabled:opacity-30"><Trash size={15} weight="bold" /></button></td>
                 </tr>
               );
@@ -143,18 +172,19 @@ export default function BillEditor() {
         <div className="p-3 flex items-center justify-between">
           <button onClick={addLine} data-testid="add-bill-line" className="flex items-center gap-1.5 text-sm font-medium text-[#002FA7] hover:text-[#00227A] transition-colors duration-150"><Plus size={15} weight="bold" /> Add line</button>
           <div className="w-64 space-y-1 text-sm">
-            <div className="flex justify-between"><span className="text-[#52525B]">Subtotal</span><span className="tabular" data-testid="bill-subtotal">{zar(subtotal)}</span></div>
-            <div className="flex justify-between"><span className="text-[#52525B]">VAT</span><span className="tabular" data-testid="bill-tax">{zar(taxTotal)}</span></div>
-            <div className="flex justify-between font-chivo font-bold text-base border-t border-[#E4E4E7] pt-1 text-[#002FA7]"><span>Total</span><span className="tabular" data-testid="bill-total">{zar(total)}</span></div>
+            <div className="flex justify-between"><span className="text-[#52525B]">Subtotal</span><span className="tabular" data-testid="bill-subtotal">{fmt(subtotal)}</span></div>
+            <div className="flex justify-between"><span className="text-[#52525B]">VAT</span><span className="tabular" data-testid="bill-tax">{fmt(taxTotal)}</span></div>
+            <div className="flex justify-between font-chivo font-bold text-base border-t border-[#E4E4E7] pt-1 text-[#002FA7]"><span>Total</span><span className="tabular" data-testid="bill-total">{fmt(total)}</span></div>
+            {currency !== "ZAR" && <div className="flex justify-between text-xs text-[#A1A1AA]"><span>≈ ZAR</span><span className="tabular">R {zarPlain(total * (parseFloat(exchangeRate) || 1))}</span></div>}
           </div>
         </div>
       </div>
 
       <div className="fixed bottom-0 left-0 md:left-56 right-0 bg-white border-t border-[#E4E4E7] px-8 py-3 flex items-center justify-between z-30">
-        <div className="text-sm text-[#52525B]">Total payable: <span className="font-chivo font-bold text-[#09090B]">R {zarPlain(total)}</span></div>
+        <div className="text-sm text-[#52525B]">Total payable: <span className="font-chivo font-bold text-[#09090B]">{fmt(total)}</span>{currency !== "ZAR" && <span className="text-[#A1A1AA]"> · ≈ R {zarPlain(total * (parseFloat(exchangeRate) || 1))}</span>}</div>
         <div className="flex items-center gap-3">
           <button onClick={() => save("draft")} disabled={saving} data-testid="save-bill-draft-button" className="flex items-center gap-2 border border-[#E4E4E7] hover:bg-[#F8F9FA] text-sm font-semibold px-5 py-2.5 transition-colors duration-150 disabled:opacity-50"><FloppyDisk size={16} weight="bold" /> Save Draft</button>
-          <button onClick={() => save("awaiting")} disabled={saving} data-testid="approve-bill-save-button" className="flex items-center gap-2 bg-[#002FA7] hover:bg-[#00227A] text-white text-sm font-semibold px-5 py-2.5 transition-colors duration-150 disabled:opacity-50"><CheckCircle size={16} weight="bold" /> Approve & Post</button>
+          <button onClick={() => save("awaiting")} disabled={saving || rateInvalid} data-testid="approve-bill-save-button" className="flex items-center gap-2 bg-[#002FA7] hover:bg-[#00227A] text-white text-sm font-semibold px-5 py-2.5 transition-colors duration-150 disabled:opacity-50"><CheckCircle size={16} weight="bold" /> Approve & Post</button>
         </div>
       </div>
     </div>

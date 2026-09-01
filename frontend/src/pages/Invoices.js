@@ -2,8 +2,9 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { API, zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
-import { Plus, FilePdf, PaperPlaneTilt, Money, XCircle, FunnelSimple, UploadSimple } from "@phosphor-icons/react";
+import { Plus, FilePdf, PaperPlaneTilt, Money, XCircle, FunnelSimple, UploadSimple, EnvelopeSimple, BellRinging } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { EmailComposeModal } from "../components/EmailComposeModal";
 
 const STATUS = ["all", "draft", "sent", "partial", "paid", "void"];
 
@@ -13,6 +14,7 @@ export default function Invoices() {
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState("all");
   const [payModal, setPayModal] = useState(null);
+  const [emailModal, setEmailModal] = useState(null); // {doc, kind}
   const [banks, setBanks] = useState([]);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
@@ -66,13 +68,13 @@ export default function Invoices() {
         invoice_number: g("invoice_number"), customer: g("customer"), issue_date: g("issue_date"),
         due_date: g("due_date") || "", description: g("description") || "",
         quantity: parseFloat(g("quantity")) || 1, unit_price: parseFloat((g("unit_price") || "0").replace(/[^0-9.-]/g, "")) || 0,
-        account_code: g("account_code") || "", tax_percent: parseFloat(g("tax_percent")) || 0, status: (g("status") || "sent").toLowerCase(),
+        account_code: g("account_code") || "", tax_percent: parseFloat(g("tax_percent")) || 0, status: "draft",
       };
     }).filter((r) => r.invoice_number && r.customer && r.issue_date);
     if (rows.length === 0) return toast.error("No valid rows found");
     try {
       const { data } = await client.post(`/entities/${activeEntityId}/invoices/import`, { rows });
-      if (data.imported > 0) toast.success(`Imported ${data.imported} invoice(s)`);
+      if (data.imported > 0) toast.success(`Imported ${data.imported} invoice(s) as drafts — review and approve each to post it.`);
       if (data.errors?.length) toast.error(`${data.errors.length} skipped: ${data.errors.slice(0, 3).map((x) => `${x.invoice_number} (${x.error})`).join("; ")}`);
       load();
     } catch (err) { toast.error(formatApiErrorDetail(err.response?.data?.detail)); }
@@ -138,6 +140,12 @@ export default function Invoices() {
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
                       <button onClick={() => openPdf(inv)} data-testid={`invoice-pdf-${inv.invoice_number}`} className="p-1.5 hover:bg-[#E4E4E7]" title="PDF"><FilePdf size={15} weight="bold" /></button>
+                      {canEdit && inv.status !== "void" && (
+                        <button onClick={() => setEmailModal({ doc: inv, kind: "invoice" })} data-testid={`email-invoice-${inv.invoice_number}`} className="p-1.5 hover:bg-[#EEF2FF] text-[#002FA7]" title="Email invoice"><EnvelopeSimple size={15} weight="bold" /></button>
+                      )}
+                      {canEdit && ["sent", "partial"].includes(inv.status) && (
+                        <button onClick={() => setEmailModal({ doc: inv, kind: "reminder" })} data-testid={`remind-invoice-${inv.invoice_number}`} className="p-1.5 hover:bg-[#FEF3C7] text-[#D97706]" title="Send payment reminder"><BellRinging size={15} weight="bold" /></button>
+                      )}
                       {canEdit && inv.status === "draft" && (
                         <>
                           <Link to={`/invoices/${inv.id}`} data-testid={`edit-invoice-${inv.invoice_number}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#002FA7] text-xs font-semibold">Edit</Link>
@@ -160,6 +168,7 @@ export default function Invoices() {
       </div>
 
       {payModal && <PaymentModal invoice={payModal} banks={banks} onClose={() => setPayModal(null)} onDone={() => { setPayModal(null); load(); }} entityId={activeEntityId} />}
+      {emailModal && <EmailComposeModal entityId={activeEntityId} doc={emailModal.doc} kind={emailModal.kind} onClose={() => setEmailModal(null)} onSent={load} />}
     </div>
   );
 }

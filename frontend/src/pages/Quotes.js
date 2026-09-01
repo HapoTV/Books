@@ -2,8 +2,9 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { API, zar, formatApiErrorDetail } from "../api";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, FilePdf, PaperPlaneTilt, CheckCircle, XCircle, ArrowRight, FunnelSimple, Trash } from "@phosphor-icons/react";
+import { Plus, FilePdf, PaperPlaneTilt, CheckCircle, XCircle, ArrowRight, FunnelSimple, Trash, EnvelopeSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { EmailComposeModal } from "../components/EmailComposeModal";
 
 const STATUS = ["all", "draft", "sent", "accepted", "declined", "invoiced"];
 
@@ -13,6 +14,7 @@ export default function Quotes() {
   const [quotes, setQuotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState("all");
+  const [emailModal, setEmailModal] = useState(null);
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
   const load = () => {
@@ -92,6 +94,9 @@ export default function Quotes() {
                 <td className="px-4 py-2.5 text-right">
                   <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
                     <button onClick={() => openPdf(q)} data-testid={`quote-pdf-${q.quote_number}`} className="p-1.5 hover:bg-[#E4E4E7]" title="PDF"><FilePdf size={15} weight="bold" /></button>
+                    {canEdit && !["invoiced"].includes(q.status) && (
+                      <button onClick={() => setEmailModal({ doc: q, kind: "quote" })} data-testid={`email-quote-${q.quote_number}`} className="p-1.5 hover:bg-[#EEF2FF] text-[#002FA7]" title="Email quote"><EnvelopeSimple size={15} weight="bold" /></button>
+                    )}
                     {canEdit && ["draft", "sent"].includes(q.status) && (
                       <Link to={`/quotes/${q.id}`} data-testid={`edit-quote-${q.quote_number}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#002FA7] text-xs font-semibold">Edit</Link>
                     )}
@@ -117,6 +122,7 @@ export default function Quotes() {
           </tbody>
         </table>
       </div>
+      {emailModal && <EmailComposeModal entityId={activeEntityId} doc={emailModal.doc} kind={emailModal.kind} onClose={() => setEmailModal(null)} onSent={load} />}
     </div>
   );
 }

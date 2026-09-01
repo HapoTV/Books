@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { entityLogoUrl, formatApiErrorDetail } from "../api";
-import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon } from "@phosphor-icons/react";
+import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon, FloppyDisk } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function Settings() {
@@ -31,6 +31,8 @@ export default function Settings() {
       />
 
       <BrandColorPicker entity={activeEntity} entityId={activeEntityId} canEdit={canEdit} onChange={loadEntities} />
+
+      <CompanyDetailsForm entity={activeEntity} entityId={activeEntityId} canEdit={canEdit} onChange={loadEntities} />
 
       <h2 className="font-chivo font-bold text-lg tracking-tight mt-10 mb-3">All Entities</h2>
       <div className="grid sm:grid-cols-2 gap-3">
@@ -164,6 +166,83 @@ function BrandColorPicker({ entity, entityId, canEdit, onChange }) {
         </div>
       ) : (
         <div className="text-xs text-[#A1A1AA] mt-3">Owner/admin can change this.</div>
+      )}
+    </div>
+  );
+}
+
+function CompanyDetailsForm({ entity, entityId, canEdit, onChange }) {
+  const FIELDS = ["legal_name", "address", "tax_number", "company_reg_no", "registered_office",
+    "bank_account_name", "bank_name", "bank_account_number", "bank_branch_code", "bank_account_type",
+    "invoice_terms", "quote_terms"];
+  const initial = () => FIELDS.reduce((a, k) => ({ ...a, [k]: entity?.[k] || "" }), {});
+  const [form, setForm] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  React.useEffect(() => { setForm(initial()); /* eslint-disable-next-line */ }, [entity?.id]);
+  if (!entity) return null;
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const save = async () => {
+    if (!canEdit) return;
+    setBusy(true);
+    try {
+      await client.put(`/entities/${entityId}/company-details`, form);
+      toast.success("Company details saved — they now appear on quotes & invoices");
+      await onChange();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+    finally { setBusy(false); }
+  };
+
+  const inp = (k, label, mono) => (
+    <div key={k}>
+      <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">{label}</label>
+      <input data-testid={`company-${k}`} value={form[k]} disabled={!canEdit} onChange={(e) => set(k, e.target.value)} className={`w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein disabled:bg-[#F8F9FA] ${mono ? "font-mono-plex" : ""}`} />
+    </div>
+  );
+  const area = (k, label, rows = 3) => (
+    <div key={k}>
+      <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">{label}</label>
+      <textarea data-testid={`company-${k}`} value={form[k]} disabled={!canEdit} rows={rows} onChange={(e) => set(k, e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein disabled:bg-[#F8F9FA]" />
+    </div>
+  );
+
+  return (
+    <div className="border border-[#E4E4E7] bg-white p-6 mt-4" data-testid="company-details-form">
+      <div className="flex items-center gap-2">
+        <Buildings size={18} weight="bold" className="text-[#002FA7]" />
+        <span className="font-chivo font-bold text-lg tracking-tight">Company Details</span>
+      </div>
+      <p className="text-xs text-[#52525B] mt-1">Address, VAT & banking details that appear on your quotes and invoices for <b>{entity.name}</b>.</p>
+
+      <div className="grid sm:grid-cols-2 gap-4 mt-5">
+        {inp("legal_name", "Legal Name")}
+        {inp("tax_number", "VAT Number", true)}
+        {area("address", "Address (shown top-right)", 4)}
+        {area("registered_office", "Registered Office (footer)", 4)}
+        {inp("company_reg_no", "Company Registration No.", true)}
+      </div>
+
+      <div className="text-[10px] uppercase tracking-widest text-[#A1A1AA] font-semibold mt-6 mb-2">Banking Details</div>
+      <div className="grid sm:grid-cols-2 gap-4">
+        {inp("bank_account_name", "Account Holder")}
+        {inp("bank_name", "Bank")}
+        {inp("bank_account_number", "Account Number", true)}
+        {inp("bank_branch_code", "Branch Code", true)}
+        {inp("bank_account_type", "Account Type")}
+      </div>
+
+      <div className="text-[10px] uppercase tracking-widest text-[#A1A1AA] font-semibold mt-6 mb-2">Terms</div>
+      <div className="grid gap-4">
+        {area("invoice_terms", "Invoice Terms", 2)}
+        {area("quote_terms", "Quote Terms", 2)}
+      </div>
+
+      {canEdit && (
+        <div className="mt-5">
+          <button onClick={save} disabled={busy} data-testid="save-company-details" className="flex items-center gap-2 bg-[#002FA7] hover:bg-[#00227A] text-white text-sm font-semibold px-5 py-2.5 transition-colors duration-150 disabled:opacity-50">
+            <FloppyDisk size={16} weight="bold" /> {busy ? "Saving…" : "Save Company Details"}
+          </button>
+        </div>
       )}
     </div>
   );

@@ -1,0 +1,30 @@
+{
+  "summary": "Stage-14 end-to-end verified (both backend + frontend). Backend: 5/5 pytest cases pass in 52s on the public URL — (1) invoice create with customer_po_number+notes persists and PDF returns 200 (~PDF bytes >1KB), (2) bank-batches list + CSV import returns {imported, batch_id} + DELETE removes both transactions cleanly, (3) POST ai-extract returns {job_id, status:'processing'} and GET /ai-extract/{job_id} returns a job doc with status processing/done/error (endpoint wiring verified without waiting for full ~140s completion), (4) reset-data rejects wrong confirm_name with 400, (5) empty categories rejected. Frontend: /invoices/new renders data-testid=invoice-customer-po, invoice-reference, invoice-notes; a draft invoice was successfully saved with PO=TEST_UI_PO_98765 and notes. /banking → reconcile shows the 3 toolbar buttons (import-bank-pdf, import-bank-csv, manage-statements) plus the hidden bank-pdf-input and bank-csv-input; Statements modal (data-testid=statements-modal) opens on click. CSV import via bank-csv-input parsed a 'DD Mon YY' 6-column header CSV (Date, Description, Payments, Deposits, Bank fees, Balance) and toasted 'Imported 2 transactions'. /reset-data page renders all 10 category checkboxes (reset-cat-*), reset-confirm-name, and the red reset-run button correctly stays disabled with (a) no selection, (b) category-only, (c) wrong name — and enables only when a category is ticked AND the exact company name is typed. No destructive reset was executed to preserve seed data.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_stage14_bank_reset.py",
+    "/app/test_reports/pytest/stage14.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Banking.js onPdf polls every 4s up to 150 tries = 10 minutes; if the user navigates away the promise chain still fires the follow-up import — consider abort via useRef flag or AbortController to avoid stray toasts on unmount.",
+    "Banking.js parseBankCsv silently skips lines whose date can't be parsed (returns [] for the row) — good behaviour, but the toast currently just says 'Could not read any transactions'. Consider surfacing how many rows were skipped so a partial malformed CSV is not silently trimmed.",
+    "ResetData.js only checks confirmName === activeEntity?.name on the client; backend re-validates (verified 400 on wrong name), so this is a defence-in-depth double-check — good. Consider also disabling the button while activeEntity is loading to avoid a millisecond enabled-flash.",
+    "Dev-time warning about <span> child of <option> is caused by the ve-instrumentation build wrapping dynamic text in <span data-ve-dynamic style='display:contents'>; not app code (already noted in iteration-13). No functional impact."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_stage14_bank_reset.py"
+  ],
+  "success_rate": {"backend": "100% (5/5 pytest)", "frontend": "100% of 3 P0 UI flows exercised"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 on Hapo Electronics.",
+  "seed_data_creation": "Left in Hapo Electronics: 1 draft invoice with customer_po=TEST_UI_PO_98765 & notes; 1 statement batch 'test_ui.csv' with 2 transactions (Mar 2026). Also 1 audit-category selection on the Reset Data page was left staged (NOT executed). Backend pytest left no data (all created records were self-cleaning via DELETE within the tests).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All Stage-14 features (invoice PO/notes, bank statement delete + AI PDF async job + robust CSV, admin reset-data) are wired end-to-end. AI extraction endpoint accepts small malformed PDFs and returns a job_id + processing status — real extraction takes ~140s for 6-month statements; do NOT wait in UI tests, just verify the endpoints. Reset-data guard is enforced both client-side (button disabled) and server-side (400 on wrong name). Frontend uses correct data-testids for all new fields.",
+  "rca of the issue": "n/a — no functional bugs found."
+}

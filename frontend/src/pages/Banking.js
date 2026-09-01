@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
-import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash, Gear } from "@phosphor-icons/react";
+import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash, Gear, FilePdf, Stack } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function Banking() {
@@ -184,12 +184,77 @@ function AddBankModal({ glAccounts, entityId, onClose, onDone }) {
   );
 }
 
+const CSV_MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function parseCsvDate(s) {
+  if (!s) return "";
+  s = s.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  let m = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$/); // DD/MM/YYYY
+  if (m) { let [, d, mo, y] = m; y = y.length === 2 ? "20" + y : y; return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`; }
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{2,4})$/); // 09 Mar 26
+  if (m) { const mo = CSV_MONTHS[m[2].slice(0, 3).toLowerCase()]; if (mo) { const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${String(mo).padStart(2, "0")}-${String(m[1]).padStart(2, "0")}`; } }
+  return "";
+}
+function parseBankCsv(text) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return [];
+  const split = (l) => l.split(",").map((x) => x.trim().replace(/^"|"$/g, ""));
+  const headerCells = split(lines[0]).map((h) => h.toLowerCase());
+  const known = ["date", "description", "amount", "payments", "payment", "deposits", "deposit", "debit", "credit", "bank fees", "fees", "fee", "balance", "narration", "details"];
+  const hasHeader = headerCells.some((h) => known.includes(h));
+  const idx = (names) => headerCells.findIndex((h) => names.includes(h));
+  const di = hasHeader ? idx(["date"]) : 0;
+  const desci = hasHeader ? idx(["description", "narration", "details", "desc"]) : 1;
+  const amti = hasHeader ? idx(["amount"]) : 2;
+  const payi = hasHeader ? idx(["payments", "payment", "debit", "withdrawals"]) : -1;
+  const depi = hasHeader ? idx(["deposits", "deposit", "credit"]) : -1;
+  const feei = hasHeader ? idx(["bank fees", "fees", "fee", "bank fee"]) : -1;
+  const num = (s) => parseFloat((s || "").replace(/[^0-9.\-]/g, "")) || 0;
+  const rows = [];
+  for (const line of hasHeader ? lines.slice(1) : lines) {
+    const c = split(line);
+    const date = parseCsvDate(c[di >= 0 ? di : 0]);
+    if (!date) continue;
+    let amount = 0, direction = null;
+    if (payi >= 0 || depi >= 0) {
+      const dep = depi >= 0 ? Math.abs(num(c[depi])) : 0;
+      const pay = payi >= 0 ? Math.abs(num(c[payi])) : 0;
+      const fee = feei >= 0 ? Math.abs(num(c[feei])) : 0;
+      if (dep) { amount = dep; direction = "in"; }
+      else if (pay || fee) { amount = pay || fee; direction = "out"; }
+    } else {
+      const v = num(c[amti >= 0 ? amti : 2]);
+      direction = v >= 0 ? "in" : "out"; amount = Math.abs(v);
+    }
+    if (!amount) continue;
+    rows.push({ date, description: c[desci >= 0 ? desci : 1] || "", amount, direction });
+  }
+  return rows;
+}
+
 function Reconcile({ bank, entityId, onBack, canEdit }) {
   const [txns, setTxns] = useState([]);
   const [glAccounts, setGlAccounts] = useState([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [panel, setPanel] = useState(null); // txn being reconciled
   const fileRef = React.useRef(null);
+  const pdfRef = React.useRef(null);
+  const [extracting, setExtracting] = useState(false);
+  const [extractMsg, setExtractMsg] = useState("");
+  const [showStatements, setShowStatements] = useState(false);
+  const [batches, setBatches] = useState([]);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => () => { mountedRef.current = false; }, []);
+
+  const loadBatches = () => client.get(`/entities/${entityId}/bank-accounts/${bank.id}/batches`).then((r) => setBatches(r.data));
+  const deleteBatch = async (b) => {
+    if (!window.confirm(`Delete "${b.statement_name}" (${b.count} transactions)? This also removes any journal entries created from them.`)) return;
+    try {
+      const { data } = await client.delete(`/entities/${entityId}/bank-accounts/${bank.id}/batches/${b.batch_id}`);
+      toast.success(`Deleted ${data.deleted} transactions${data.entries_removed ? ` and ${data.entries_removed} entries` : ""}`);
+      loadBatches(); load();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+  };
 
   const load = () => {
     const params = statusFilter !== "all" ? { status: statusFilter } : {};
@@ -203,19 +268,39 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
   const onFile = async (e) => {
     const file = e.target.files?.[0]; e.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    const header = (lines[0] || "").toLowerCase();
-    const hasHeader = header.includes("date") || header.includes("amount");
-    const rows = (hasHeader ? lines.slice(1) : lines).map((line) => {
-      const c = line.split(",").map((x) => x.trim().replace(/^"|"$/g, ""));
-      return { date: c[0], description: c[1] || "", amount: parseFloat((c[2] || "0").replace(/[^0-9.-]/g, "")) || 0 };
-    }).filter((r) => r.date && r.amount !== 0);
-    if (rows.length === 0) return toast.error("No valid rows (expected: date, description, amount)");
+    const rows = parseBankCsv(await file.text());
+    if (rows.length === 0) return toast.error("Could not read any transactions. Expected columns like Date, Description, Payments, Deposits (or Amount).");
     try {
-      const { data } = await client.post(`/entities/${entityId}/bank-accounts/${bank.id}/import`, { rows });
+      const { data } = await client.post(`/entities/${entityId}/bank-accounts/${bank.id}/import`, { rows, statement_name: file.name });
       toast.success(`Imported ${data.imported} transactions`); load();
     } catch (err) { toast.error(formatApiErrorDetail(err.response?.data?.detail)); }
+  };
+
+  const onPdf = async (e) => {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file) return;
+    setExtracting(true); setExtractMsg("Uploading statement…");
+    try {
+      const form = new FormData(); form.append("file", file);
+      const { data } = await client.post(`/entities/${entityId}/bank-accounts/${bank.id}/ai-extract`, form, { headers: { "Content-Type": "multipart/form-data" }, timeout: 60000 });
+      const jobId = data.job_id;
+      setExtractMsg("Reading statement with AI… this can take a minute or two for long statements.");
+      let done = false, tries = 0;
+      while (!done && tries < 150) {
+        await new Promise((r) => setTimeout(r, 4000)); tries++;
+        if (!mountedRef.current) return;
+        const { data: job } = await client.get(`/entities/${entityId}/bank-accounts/${bank.id}/ai-extract/${jobId}`);
+        if (!mountedRef.current) return;
+        if (job.status === "done") {
+          done = true;
+          if (!job.rows || job.rows.length === 0) { toast.error("No transactions found in the statement."); break; }
+          const { data: imp } = await client.post(`/entities/${entityId}/bank-accounts/${bank.id}/import`, { rows: job.rows, statement_name: data.statement_name });
+          toast.success(`Imported ${imp.imported} transactions from the statement`); load();
+        } else if (job.status === "error") { done = true; toast.error(job.error || "Extraction failed"); }
+      }
+      if (!done) toast.error("Still processing — please try again shortly.");
+    } catch (err) { toast.error(formatApiErrorDetail(err.response?.data?.detail)); }
+    finally { setExtracting(false); setExtractMsg(""); }
   };
 
   return (
@@ -230,10 +315,15 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
         {canEdit && (
           <div className="flex items-center gap-2">
             <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={onFile} data-testid="bank-csv-input" />
+            <input ref={pdfRef} type="file" accept="application/pdf" className="hidden" onChange={onPdf} data-testid="bank-pdf-input" />
+            <button onClick={() => pdfRef.current?.click()} disabled={extracting} data-testid="import-bank-pdf" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] disabled:opacity-50"><Sparkle size={16} weight="fill" /> {extracting ? "Reading…" : "Import PDF"}</button>
             <button onClick={() => fileRef.current?.click()} data-testid="import-bank-csv" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 text-white" style={{ background: "var(--brand)" }}><UploadSimple size={16} weight="bold" /> Import CSV</button>
+            <button onClick={() => { setShowStatements(true); loadBatches(); }} data-testid="manage-statements" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#E4E4E7] hover:bg-[#F8F9FA]"><Stack size={16} weight="bold" /> Statements</button>
           </div>
         )}
       </div>
+
+      {extracting && <div className="mb-4 px-4 py-3 bg-[#EEF2FF] border border-[#002FA7]/30 text-sm text-[#002FA7] flex items-center gap-2" data-testid="bank-extract-status"><Sparkle size={15} weight="fill" className="animate-pulse" /> {extractMsg}</div>}
 
       <div className="flex border border-[#E4E4E7] bg-white mb-4 w-fit">
         {["all", "unreconciled", "matched"].map((s) => (
@@ -275,6 +365,33 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
       </div>
 
       {panel && <ReconcilePanel txn={panel} entityId={entityId} glAccounts={glAccounts} onClose={() => setPanel(null)} onDone={() => { setPanel(null); load(); }} />}
+      {showStatements && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => setShowStatements(false)}>
+          <div className="bg-white border border-[#E4E4E7] w-full max-w-2xl max-h-[85vh] overflow-auto fade-up relative z-10" onClick={(e) => e.stopPropagation()} data-testid="statements-modal">
+            <div className="px-6 py-4 border-b border-[#E4E4E7]"><h3 className="font-chivo font-bold text-lg tracking-tight">Uploaded statements</h3><p className="text-xs text-[#52525B] mt-1">Delete a statement to remove its transactions (and any entries created from them) if it imported incorrectly or duplicated.</p></div>
+            <div className="p-4">
+              {batches.length === 0 ? <div className="text-sm text-[#A1A1AA] text-center py-8">No imports found for this account.</div>
+              : (
+                <table className="w-full">
+                  <thead><tr className="border-b border-[#E4E4E7]">{["Statement", "Period", "Txns", "Reconciled", ""].map((h, i) => <th key={i} className={`px-3 py-2 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] ${i >= 2 && i <= 3 ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {batches.map((b) => (
+                      <tr key={b.batch_id} data-testid={`statement-row-${b.batch_id}`} className="border-b border-[#F4F4F5]">
+                        <td className="px-3 py-2.5 text-sm">{b.statement_name}</td>
+                        <td className="px-3 py-2.5 text-sm tabular text-[#52525B]">{b.date_from} → {b.date_to}</td>
+                        <td className="px-3 py-2.5 text-sm text-right tabular">{b.count}</td>
+                        <td className="px-3 py-2.5 text-sm text-right tabular">{b.reconciled}</td>
+                        <td className="px-3 py-2.5 text-right"><button onClick={() => deleteBatch(b)} data-testid={`delete-statement-${b.batch_id}`} className="p-1.5 text-[#E11D48] hover:bg-[#FEE2E2]" title="Delete statement"><Trash size={15} weight="bold" /></button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="px-6 py-4 border-t border-[#E4E4E7] flex justify-end"><button onClick={() => setShowStatements(false)} className="px-4 py-2 text-sm font-medium border border-[#E4E4E7] hover:bg-[#F8F9FA]">Close</button></div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

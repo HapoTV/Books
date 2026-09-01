@@ -27,19 +27,31 @@ import {
   Target,
   Package,
   Coins,
+  Tag,
+  Briefcase,
+  ClipboardText,
+  ShoppingCart,
+  UploadSimple,
+  Trash,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
   { label: null, items: [{ to: "/dashboard", label: "Dashboard", icon: SquaresFour }] },
   { label: "Sales", items: [
     { to: "/contacts", label: "Contacts", icon: AddressBook },
+    { to: "/products", label: "Products & Services", icon: Tag },
     { to: "/quotes", label: "Quotes", icon: FileText },
+    { to: "/sales-orders", label: "Sales Orders", icon: ClipboardText },
     { to: "/invoices", label: "Invoices", icon: Receipt },
     { to: "/recurring-invoices", label: "Recurring", icon: ArrowsClockwise },
   ] },
   { label: "Purchases", items: [
+    { to: "/purchase-orders", label: "Purchase Orders", icon: ShoppingCart },
     { to: "/bills", label: "Bills", icon: ReceiptX },
     { to: "/recurring-bills", label: "Recurring Bills", icon: ArrowsClockwise },
+  ] },
+  { label: "Projects", items: [
+    { to: "/projects", label: "Projects", icon: Briefcase },
   ] },
   { label: "Assets", items: [
     { to: "/fixed-assets", label: "Fixed Assets", icon: Cube },
@@ -51,6 +63,7 @@ const NAV_SECTIONS = [
   { label: "Ledger", items: [
     { to: "/accounts", label: "Chart of Accounts", icon: ListBullets },
     { to: "/journals", label: "Journal Entries", icon: BookOpen },
+    { to: "/opening-balances", label: "Opening Balances", icon: UploadSimple },
   ] },
   { label: "Reports", items: [
     { to: "/trial-balance", label: "Trial Balance", icon: ChartPieSlice },
@@ -60,6 +73,7 @@ const NAV_SECTIONS = [
     { to: "/vat-report", label: "VAT Summary", icon: Percent },
     { to: "/budget", label: "Budget vs Actual", icon: Target },
     { to: "/asset-disposals", label: "Asset Disposals", icon: Coins },
+    { to: "/reorder-report", label: "Reorder Report", icon: Package },
     { to: "/aged-receivables", label: "Aged Receivables", icon: ClockCounterClockwise },
     { to: "/aged-payables", label: "Aged Payables", icon: ClockCounterClockwise },
   ] },
@@ -67,6 +81,7 @@ const NAV_SECTIONS = [
     { to: "/audit-trail", label: "Audit Trail", icon: ClockCounterClockwise },
     { to: "/settings", label: "Company Branding", icon: ImageSquare },
     { to: "/team", label: "Team & Access", icon: UsersThree },
+    { to: "/reset-data", label: "Reset Data", icon: Trash },
   ] },
 ];
 

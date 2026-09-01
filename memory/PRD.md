@@ -66,6 +66,31 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Low-Stock Alerts**: `reorder_level` on items; `list_inventory` adds `low_stock` flag; `GET /inventory/low-stock`. Amber "Low" badge on Inventory rows + Dashboard low-stock panel (shown only when items are at/below reorder level).
 
 ## Prioritized Backlog (remaining, P1/P2)
+
+### Stage 10 batch ✅ (2026-06) — Templates, Products, Inventory upgrades, Multi-currency
+- **Xero-style Quote & Invoice PDFs**: `_invoice_pdf` rewritten — logo top-right, TAX INVOICE/QUOTE title left, supplier block, client (left) + metadata (Invoice Date/Due/Number/Reference/VAT/Currency, right), zebra-striped line table (Description/Quantity/Unit Price/VAT/Amount {CUR}), totals (Subtotal/TOTAL VAT/TOTAL {CUR}), banking + Terms block, registered-office/company-reg footer. Verified via PDF render against attached Xero + Hapo templates.
+- **Company Details**: `PUT /entities/{id}/company-details` (legal_name, address, tax_number, company_reg_no, registered_office, bank_* , invoice_terms, quote_terms). Settings page form. Feeds the PDF header/footer/banking/terms.
+- **Products & Services**: `products` collection + CRUD (`/entities/{id}/products`). Fields: code, name, description, type, sales_price, sales_account_id, tax_rate_id, purchase_price, purchase_account_id, inventory_item_id, is_active. Page `/products` (Sales→Products & Services). Item picker added to Invoice & Quote editors (auto-fills description/price/account/tax/inventory link). `product_id` carried on invoice & quote lines.
+- **Void Restocks**: voiding a stock-linked invoice returns sold qty to inventory (`void_restock` movement) — verified 45→35→45.
+- **Stock Adjustments**: `POST /inventory/{id}/adjust` (write-off Dr 5000/Cr 1200, or increase reverse). Adjust modal on Inventory page.
+- **Reorder Report**: `GET /reports/reorder` (+ export) — low items + suggested reorder qty (top-up to 2× reorder level) + est. cost. Page `/reorder-report` (Reports→Reorder Report).
+- **Multi-Currency**: invoices & bills in USD/EUR/GBP. `GET /entities/{id}/fx-rate?currency=` (Frankfurter/ECB live rate). `exchange_rate` stored; document totals in foreign currency, GL posts ZAR (sale/purchase/VAT/AR/AP × rate; COGS stays ZAR). Payments convert at invoice rate. Currency + rate picker in Invoice/Bill editors with ZAR-equivalent. Verified USD 1000 @18.5 → GL 18,500 ZAR. NOTE: FX gain/loss on settlement NOT handled (rate fixed at document rate).
+
+### Remaining (this session's requested batch)
+- **P0 Purchase Orders**: PO for suppliers + Sales Orders for clients, convertible to bill/invoice.
+- **P0 Project Tracking & Invoicing**: projects + time entries + linked costs, budget-vs-actual per project, invoice from unbilled time/costs.
+- **P0 AI PDF Import**: import invoices from PDF with Gemini 3 Flash reader extracting fields (staged as drafts for approval).
+- **P0 Prior-Year Financials Import**: opening balances per company.
+
+### Stage 12 batch ✅ (2026-06) — Email delivery, reminders, import-as-draft, manual entry
+- **Email Quotes & Invoices**: Emergent-managed Resend (`email_util.py`, gate + `send_email` + `render_email`). Routes `POST /entities/{id}/invoices/{id}/email`, `/quotes/{id}/email`, `/invoices/{id}/reminder` — editable message (plain text, escaped into branded HTML template), recipient defaults to contact email, branded PDF attached. `EmailComposeModal.js` + envelope/bell buttons on Invoices & Quotes rows. From-name = "Hapo Group" (EMAIL_FROM_NAME). Verified via delivered@resend.dev.
+- **Payment Reminders**: manual bell button on sent/partial invoices + scheduled `POST /api/cron/payment-reminders` (daily 07:00 in crons.yml) emailing overdue invoices' contacts.
+- **Import-as-draft**: CSV invoice import now stages every row as DRAFT (approve→send to post). Nothing hits the ledger until reviewed.
+- **Manual past invoices**: optional Invoice # field on New Invoice + back-dated issue date.
+- Rate-limit (429) & undeliverable (422) mapped to friendly errors; client-side email validation.
+- NOTE: import auto-created contacts have no email — user must add one before emailing those.
+
+### Earlier backlog
 - **P1**: Multi-currency invoicing (exchange_rates table).
 - **P2**: 2FA; Intercompany elimination; asset revaluation; FIFO costing option; stock adjustments/write-offs; restore stock on invoice void.
 
@@ -76,5 +101,20 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - Per-row hover actions lack focus-visible variants (keyboard a11y).
 - server.py monolithic (~2400 lines) — split into routers.
 
-## Credentials
+### Stage 13 batch ✅ (2026-06, iteration_13) — 4 P0 features + email link fix
+- **Email link fix**: managed Resend proxy silently drops attachments; PDFs now delivered via a secure first-party download link (`document_tokens` collection, 60-day expiry, `GET /api/public/documents/{token}`) inside a unified branded email template with the company logo at top (`GET /api/public/entities/{id}/logo`). `render_email` rewritten (logo header + download button). Verified: send 200, link 200 PDF, logo 200.
+- **AI PDF Invoice Import**: `POST /entities/{id}/bills/ai-extract` (Gemini 3 Flash `gemini-3-flash-preview` via Emergent key) → supplier/dates/line-items/totals → review modal (`AiBillImportModal.js`) → DRAFT bill. "Import from PDF" on Bills page.
+- **Purchase & Sales Orders**: `purchase_orders`/`sales_orders` collections. CRUD + `/status` + `/convert` (PO→draft bill, SO→draft invoice) + `/pdf` (new PDF kinds). Pages `/purchase-orders`, `/sales-orders` + shared `OrderEditorModal.js`. Nav under Purchases/Sales.
+- **Project Tracking & Invoicing**: `projects`/`time_entries`/`project_costs`. CRUD + `/summary` (budget/actual/variance/unbilled insights) + `/time` + `/costs` + `/invoice` (draft invoice from unbilled billable time+costs, marks invoiced). Pages `/projects`, `/projects/:id`. Nav "Projects".
+- **Prior-Year Opening Balances**: `POST /entities/{id}/opening-balances` posts one balanced opening-balance JE (auto-plugs difference to Retained Earnings 3000, idempotent replace). `POST /opening-balances/ai-extract` (Gemini) reads a prior-year trial balance PDF and auto-matches rows to the COA. Page `/opening-balances` (nav Ledger).
+
+### Stage 14 batch ✅ (2026-06, iteration_14) — bank statements, invoice PO/notes, data reset
+- **Invoice Customer PO + Notes**: `customer_po_number` + `notes` on invoices; shown on the PDF (Customer PO meta row + Notes block). Fields on New/Edit Invoice.
+- **Bank statement AI PDF import (async job)**: `POST /entities/{id}/bank-accounts/{bank}/ai-extract` starts a background Gemini job (`extract_jobs`), thread-offloaded (`asyncio.to_thread`) so the app stays responsive during ~140s reads; frontend polls `GET .../ai-extract/{job_id}` then imports. Handles the FNB/Standard-Bank layout (Date, Description, Payments=out, Deposits=in, Bank fees=out, Balance; 'DD Mon YY' dates).
+- **Robust CSV import**: header-aware `parseBankCsv` supports Payments/Deposits/Bank-fees or Amount columns and DD/MM/YYYY, ISO or 'DD Mon YY' dates.
+- **Delete statements**: imports tagged with `import_batch_id`+`statement_name`; `GET .../batches` + `DELETE .../batches/{batch_id}` (also removes categorisation JEs). "Statements" modal on the Reconcile view.
+- **Reset Company Data (admin)**: `POST /entities/{id}/reset-data` {categories, confirm_name} (owner/admin, name-guarded). Page `/reset-data` (nav Admin → Reset Data). Categories: sales, purchases, bank_reconciliation, opening_balances, journal_entries, inventory, fixed_assets, projects, recurring, audit. Keeps COA/tax/contacts/products/settings.
+- Cleaned all dev/test artifacts; PO/SO/opening-balance/project data on subsidiaries reset for real data entry.
+
+
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities). See test_credentials.md.

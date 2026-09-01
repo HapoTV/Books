@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { API, zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
-import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf } from "@phosphor-icons/react";
+import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf, Sparkle } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import AiBillImportModal from "../components/AiBillImportModal";
 
 const STATUS = ["all", "draft", "awaiting", "partial", "paid", "void"];
 
@@ -14,6 +15,13 @@ export default function Bills() {
   const [status, setStatus] = useState("all");
   const [payModal, setPayModal] = useState(null);
   const [banks, setBanks] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [expenseAccounts, setExpenseAccounts] = useState([]);
+  const [taxRates, setTaxRates] = useState([]);
+  const [extracting, setExtracting] = useState(false);
+  const [aiExtraction, setAiExtraction] = useState(null);
+  const [aiFileName, setAiFileName] = useState("");
+  const fileRef = useRef(null);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
@@ -28,8 +36,31 @@ export default function Bills() {
   useEffect(() => {
     if (!activeEntityId) return;
     client.get(`/entities/${activeEntityId}/accounts`, { params: { include_inactive: false } })
-      .then((r) => setBanks(r.data.filter((a) => a.account_subtype === "bank" || a.account_subtype === "cash")));
+      .then((r) => {
+        setBanks(r.data.filter((a) => a.account_subtype === "bank" || a.account_subtype === "cash"));
+        setExpenseAccounts(r.data.filter((a) => a.account_type === "expense"));
+      });
+    client.get(`/entities/${activeEntityId}/contacts`, { params: { type: "supplier" } }).then((r) => setSuppliers(r.data));
+    client.get(`/entities/${activeEntityId}/tax-rates`).then((r) => setTaxRates(r.data));
   }, [activeEntityId]);
+
+  const onPickPdf = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    setAiFileName(f.name);
+    setExtracting(true);
+    try {
+      const form = new FormData();
+      form.append("file", f);
+      const r = await client.post(`/entities/${activeEntityId}/bills/ai-extract`, form, { headers: { "Content-Type": "multipart/form-data" }, timeout: 120000 });
+      setAiExtraction(r.data);
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not read that PDF.");
+    } finally {
+      setExtracting(false);
+    }
+  };
 
   const approve = async (b) => {
     try { await client.post(`/entities/${activeEntityId}/bills/${b.id}/approve`); toast.success(`${b.bill_number} approved & posted to ledger`); load(); }
@@ -55,9 +86,15 @@ export default function Bills() {
           <p className="text-[#52525B] text-sm mt-1">{bills.length} bills · {activeEntity?.name}</p>
         </div>
         {canEdit && (
-          <Link to="/bills/new" data-testid="new-bill-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
-            <Plus size={16} weight="bold" /> New Bill
-          </Link>
+          <div className="flex items-center gap-2">
+            <input ref={fileRef} type="file" accept="application/pdf" className="hidden" onChange={onPickPdf} data-testid="ai-bill-file-input" />
+            <button onClick={() => fileRef.current?.click()} disabled={extracting} data-testid="ai-import-bill-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150 disabled:opacity-50">
+              <Sparkle size={16} weight="fill" /> {extracting ? "Reading PDF…" : "Import from PDF"}
+            </button>
+            <Link to="/bills/new" data-testid="new-bill-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
+              <Plus size={16} weight="bold" /> New Bill
+            </Link>
+          </div>
         )}
       </div>
 
@@ -118,6 +155,18 @@ export default function Bills() {
       </div>
 
       {payModal && <PaymentModal bill={payModal} banks={banks} onClose={() => setPayModal(null)} onDone={() => { setPayModal(null); load(); }} entityId={activeEntityId} />}
+      {aiExtraction && (
+        <AiBillImportModal
+          extraction={aiExtraction}
+          entityId={activeEntityId}
+          suppliers={suppliers}
+          expenseAccounts={expenseAccounts}
+          taxRates={taxRates}
+          fileName={aiFileName}
+          onClose={() => setAiExtraction(null)}
+          onDone={() => { setAiExtraction(null); setStatus("draft"); load(); }}
+        />
+      )}
     </div>
   );
 }

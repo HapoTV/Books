@@ -8,9 +8,13 @@ import os
 import io
 import uuid
 import hmac
+import httpx
 import asyncio
 import calendar
 import logging
+import json
+import re
+import tempfile
 from datetime import datetime, timezone, date, timedelta
 from typing import List, Optional
 
@@ -30,6 +34,7 @@ from auth import (
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
 from storage import init_storage, put_object, get_object, APP_NAME
+from email_util import send_email, render_email
 
 # ---------------------------------------------------------------------------
 # DB setup
@@ -46,6 +51,7 @@ logger = logging.getLogger("hapo")
 
 ROLE_RANK = {"viewer": 1, "bookkeeper": 2, "accountant": 3, "admin": 4, "owner": 5}
 WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
+PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +281,31 @@ async def set_brand_color(entity_id: str, body: BrandColorInput, user: dict = De
         raise HTTPException(status_code=400, detail="Brand colour must be a hex value like #002FA7")
     await db.entities.update_one({"id": entity_id}, {"$set": {"brand_color": c}})
     return {"ok": True, "brand_color": c}
+
+
+class CompanyDetailsInput(BaseModel):
+    legal_name: Optional[str] = None
+    address: Optional[str] = ""
+    tax_number: Optional[str] = ""
+    company_reg_no: Optional[str] = ""
+    registered_office: Optional[str] = ""
+    bank_name: Optional[str] = ""
+    bank_account_name: Optional[str] = ""
+    bank_account_number: Optional[str] = ""
+    bank_branch_code: Optional[str] = ""
+    bank_account_type: Optional[str] = ""
+    invoice_terms: Optional[str] = ""
+    quote_terms: Optional[str] = ""
+
+
+@api.put("/entities/{entity_id}/company-details")
+async def set_company_details(entity_id: str, body: CompanyDetailsInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    update = {k: (v or "") for k, v in body.model_dump().items() if v is not None}
+    if not update.get("legal_name"):
+        update.pop("legal_name", None)
+    await db.entities.update_one({"id": entity_id}, {"$set": update})
+    return await db.entities.find_one({"id": entity_id}, {"_id": 0})
 
 
 @api.get("/branding")
@@ -706,6 +737,7 @@ class InvoiceLineInput(BaseModel):
     account_id: str
     tax_rate_id: Optional[str] = None
     inventory_item_id: Optional[str] = None
+    product_id: Optional[str] = None
 
 
 class InvoiceInput(BaseModel):
@@ -714,8 +746,11 @@ class InvoiceInput(BaseModel):
     issue_date: str
     due_date: str
     currency: str = "ZAR"
+    exchange_rate: float = 1.0
     reference: Optional[str] = ""
     status: str = "draft"  # draft/sent
+    customer_po_number: Optional[str] = ""
+    notes: Optional[str] = ""
     lines: List[InvoiceLineInput]
 
 
@@ -756,6 +791,24 @@ async def list_tax_rates(entity_id: str, user: dict = Depends(current_user)):
     rates = await db.tax_rates.find({"entity_id": entity_id, "is_active": True}, {"_id": 0}).to_list(100)
     rates.sort(key=lambda r: r["rate_percent"])
     return rates
+
+
+@api.get("/entities/{entity_id}/fx-rate")
+async def fx_rate(entity_id: str, currency: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    cur = (currency or "").upper()
+    if cur == "ZAR":
+        return {"currency": "ZAR", "rate": 1.0, "date": date.today().isoformat()}
+    if cur not in ("USD", "EUR", "GBP"):
+        raise HTTPException(status_code=400, detail="Supported currencies: USD, EUR, GBP")
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get("https://api.frankfurter.app/latest", params={"from": cur, "to": "ZAR"})
+            data = r.json()
+        rate = float(data["rates"]["ZAR"])
+        return {"currency": cur, "rate": round(rate, 6), "date": data.get("date")}
+    except Exception:
+        raise HTTPException(status_code=502, detail="Could not fetch a live rate. Enter it manually.")
 
 
 # ------------------------- Contacts -------------------------
@@ -824,6 +877,7 @@ async def _compute_invoice(entity_id: str, lines: List[InvoiceLineInput]):
             "tax_rate_id": l.tax_rate_id, "tax_rate_percent": rate_pct, "tax_amount": tax,
             "line_total": money(net + tax), "net": net,
             "inventory_item_id": getattr(l, "inventory_item_id", None),
+            "product_id": getattr(l, "product_id", None),
         })
     return computed, money(subtotal), money(tax_total), money(subtotal + tax_total)
 
@@ -833,21 +887,22 @@ async def _post_invoice_journal(entity_id: str, invoice: dict, user: dict):
     vat = await _account_by_code(entity_id, "2100")  # VAT Output
     if not ar:
         raise HTTPException(status_code=400, detail="Accounts Receivable (1100) account missing")
+    rate = invoice.get("exchange_rate", 1.0) or 1.0
     lines = [{
         "id": str(uuid.uuid4()), "account_id": ar["id"], "account_code": ar["code"], "account_name": ar["name"],
-        "debit": invoice["total"], "credit": 0.0, "description": f"Invoice {invoice['invoice_number']}",
+        "debit": money(invoice["total"] * rate), "credit": 0.0, "description": f"Invoice {invoice['invoice_number']}",
         "contact_id": invoice["contact_id"], "tracking_category_id": None,
     }]
     for l in invoice["lines"]:
         lines.append({
             "id": str(uuid.uuid4()), "account_id": l["account_id"], "account_code": l["account_code"],
-            "account_name": l["account_name"], "debit": 0.0, "credit": l["net"],
+            "account_name": l["account_name"], "debit": 0.0, "credit": money(l["net"] * rate),
             "description": l["description"], "contact_id": invoice["contact_id"], "tracking_category_id": None,
         })
     if invoice["tax_total"] > 0 and vat:
         lines.append({
             "id": str(uuid.uuid4()), "account_id": vat["id"], "account_code": vat["code"],
-            "account_name": vat["name"], "debit": 0.0, "credit": invoice["tax_total"],
+            "account_name": vat["name"], "debit": 0.0, "credit": money(invoice["tax_total"] * rate),
             "description": f"VAT on {invoice['invoice_number']}", "contact_id": invoice["contact_id"],
             "tracking_category_id": None,
         })
@@ -878,7 +933,7 @@ async def _post_invoice_journal(entity_id: str, invoice: dict, user: dict):
             "account_name": inv_acc["name"], "debit": 0.0, "credit": cogs_total,
             "description": f"Inventory reduction {invoice['invoice_number']}", "contact_id": invoice["contact_id"], "tracking_category_id": None,
         })
-    je_total = money(invoice["total"] + cogs_total)
+    je_total = money(invoice["total"] * rate + cogs_total)
     je = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "date": invoice["issue_date"],
         "reference": invoice["invoice_number"], "narration": f"Sales invoice {invoice['invoice_number']}",
@@ -938,7 +993,8 @@ async def create_invoice(entity_id: str, body: InvoiceInput, user: dict = Depend
     inv = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
         "invoice_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
-        "currency": body.currency, "exchange_rate": 1.0, "reference": body.reference or "",
+        "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0), "reference": body.reference or "",
+        "customer_po_number": body.customer_po_number or "", "notes": body.notes or "",
         "status": body.status if body.status in ("draft", "sent") else "draft",
         "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
         "amount_paid": 0.0, "journal_entry_id": None,
@@ -963,8 +1019,10 @@ async def update_invoice(entity_id: str, invoice_id: str, body: InvoiceInput, us
     computed, subtotal, tax_total, total = await _compute_invoice(entity_id, body.lines)
     update = {
         "contact_id": body.contact_id, "issue_date": body.issue_date, "due_date": body.due_date,
+        "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0),
         "reference": body.reference or "", "lines": computed, "subtotal": subtotal,
         "tax_total": tax_total, "total": total, "status": body.status,
+        "customer_po_number": body.customer_po_number or "", "notes": body.notes or "",
     }
     if body.status == "sent":
         merged = {**existing, **update}
@@ -1002,19 +1060,21 @@ async def record_payment(entity_id: str, invoice_id: str, body: PaymentInput, us
     outstanding = money(inv["total"] - inv.get("amount_paid", 0))
     amount = money(body.amount)
     if amount <= 0 or amount > outstanding + 0.001:
-        raise HTTPException(status_code=400, detail=f"Payment must be between 0 and R{outstanding:,.2f}")
+        raise HTTPException(status_code=400, detail=f"Payment must be between 0 and {outstanding:,.2f}")
+    rate = inv.get("exchange_rate", 1.0) or 1.0
+    base = money(amount * rate)
     je = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.date,
         "reference": await _next_number(entity_id, db.journal_entries, "PMT"),
         "narration": f"Payment for {inv['invoice_number']}", "source_type": "payment",
         "source_id": inv["id"], "created_by": user["id"], "created_by_name": user.get("full_name"),
-        "status": "posted", "total_debit": amount, "total_credit": amount,
+        "status": "posted", "total_debit": base, "total_credit": base,
         "lines": [
             {"id": str(uuid.uuid4()), "account_id": bank["id"], "account_code": bank["code"],
-             "account_name": bank["name"], "debit": amount, "credit": 0.0,
+             "account_name": bank["name"], "debit": base, "credit": 0.0,
              "description": f"Payment {inv['invoice_number']}", "contact_id": inv["contact_id"], "tracking_category_id": None},
             {"id": str(uuid.uuid4()), "account_id": ar["id"], "account_code": ar["code"],
-             "account_name": ar["name"], "debit": 0.0, "credit": amount,
+             "account_name": ar["name"], "debit": 0.0, "credit": base,
              "description": f"Payment {inv['invoice_number']}", "contact_id": inv["contact_id"], "tracking_category_id": None},
         ],
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1044,8 +1104,25 @@ async def void_invoice(entity_id: str, invoice_id: str, user: dict = Depends(cur
     await db.invoices.update_one({"id": invoice_id}, {"$set": {"status": "void"}})
     if inv.get("journal_entry_id"):
         await db.journal_entries.update_one({"id": inv["journal_entry_id"]}, {"$set": {"status": "void"}})
-    await _audit(entity_id, user, "void", "invoices", invoice_id, inv["invoice_number"], "Voided invoice")
-    return {"ok": True}
+    # Void Restocks: return sold stock to inventory so quantities stay accurate
+    restocked = []
+    if inv.get("journal_entry_id"):
+        for l in inv.get("lines", []):
+            iid = l.get("inventory_item_id")
+            qty = l.get("quantity") or 0
+            if not iid or qty <= 0:
+                continue
+            item = await db.inventory_items.find_one({"id": iid, "entity_id": entity_id})
+            if not item:
+                continue
+            new_bal = money((item.get("quantity_on_hand", 0) or 0) + qty)
+            await db.inventory_items.update_one({"id": iid}, {"$inc": {"quantity_on_hand": qty}})
+            await _record_movement(entity_id, iid, inv.get("issue_date", ""), "void_restock", qty,
+                                   money(item.get("unit_cost", 0) or 0), new_bal, f"Void {inv['invoice_number']}")
+            restocked.append(item.get("name"))
+    await _audit(entity_id, user, "void", "invoices", invoice_id, inv["invoice_number"],
+                 "Voided invoice" + (f" · restocked {len(restocked)} item(s)" if restocked else ""))
+    return {"ok": True, "restocked": restocked}
 
 
 @api.get("/entities/{entity_id}/invoices/{invoice_id}/pdf")
@@ -1059,77 +1136,192 @@ async def invoice_pdf(entity_id: str, invoice_id: str, user: dict = Depends(curr
     return _invoice_pdf(entity, contact, inv)
 
 
-def _invoice_pdf(entity, contact, inv, kind="invoice"):
+def _ml(txt):
+    """Multiline text -> HTML <br/> for Paragraph."""
+    if not txt:
+        return ""
+    return "<br/>".join(str(txt).strip().splitlines())
+
+
+def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, KeepTogether
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
+    entity = entity or {}
     is_bill = kind == "bill"
     is_quote = kind == "quote"
     if is_bill:
-        number = inv["bill_number"]; doc_title = "SUPPLIER BILL"; party_label = "From (Supplier)"; number_label = "Bill #"; due_label = "Due Date"
+        number = inv["bill_number"]; doc_title = "TAX INVOICE"; number_label = "Bill Number"; date_label = "Bill Date"; due_label = "Due Date"
     elif is_quote:
-        number = inv["quote_number"]; doc_title = "QUOTATION"; party_label = "Quote For"; number_label = "Quote #"; due_label = "Valid Until"
+        number = inv["quote_number"]; doc_title = "QUOTE"; number_label = "Quote Number"; date_label = "Date"; due_label = "Expiry"
+    elif kind == "purchase_order":
+        number = inv.get("order_number", ""); doc_title = "PURCHASE ORDER"; number_label = "PO Number"; date_label = "Order Date"; due_label = "Delivery Date"
+    elif kind == "sales_order":
+        number = inv.get("order_number", ""); doc_title = "SALES ORDER"; number_label = "SO Number"; date_label = "Order Date"; due_label = "Delivery Date"
     else:
-        number = inv["invoice_number"]; doc_title = "TAX INVOICE"; party_label = "Bill To"; number_label = "Invoice #"; due_label = "Due Date"
+        number = inv["invoice_number"]; doc_title = "TAX INVOICE"; number_label = "Invoice Number"; date_label = "Invoice Date"; due_label = "Due Date"
+
+    cur = inv.get("currency") or entity.get("base_currency") or "ZAR"
+
+    def fmt(n):
+        return f"{money(n):,.2f}"
+
+    ink = colors.HexColor("#1A1A1A")
+    grey = colors.HexColor("#6B7280")
+    rule = colors.HexColor("#1A1A1A")
+    light = colors.HexColor("#D4D4D8")
+
+    styles = getSampleStyleSheet()
+    title_st = ParagraphStyle("t", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=30, textColor=ink, alignment=0, leading=32)
+    subtitle_st = ParagraphStyle("st", parent=styles["Normal"], fontName="Helvetica", fontSize=11, textColor=grey, alignment=0, leading=14)
+    sup_st = ParagraphStyle("sup", parent=styles["Normal"], fontSize=9, textColor=ink, leading=12, alignment=2)
+    cust_st = ParagraphStyle("cust", parent=styles["Normal"], fontSize=9, textColor=ink, leading=13, alignment=0)
+    lbl_st = ParagraphStyle("lbl", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=9, textColor=ink, leading=13, alignment=0)
+    val_st = ParagraphStyle("val", parent=styles["Normal"], fontSize=9, textColor=ink, leading=13, alignment=2)
+    th_st = ParagraphStyle("th", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, textColor=ink, leading=11)
+    td_st = ParagraphStyle("td", parent=styles["Normal"], fontSize=9, textColor=ink, leading=12)
+    terms_h = ParagraphStyle("th2", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=9, textColor=ink, leading=13)
+    terms_st = ParagraphStyle("terms", parent=styles["Normal"], fontSize=8, textColor=ink, leading=11)
+
+    W = 174 * mm
+
+    def footer(canvas, doc_):
+        canvas.saveState()
+        foot_bits = []
+        if entity.get("company_reg_no"):
+            foot_bits.append(f"Company Registration No: {entity['company_reg_no']}.")
+        ro = entity.get("registered_office") or entity.get("address") or ""
+        if ro:
+            foot_bits.append("Registered Office: " + " ".join(str(ro).split()) + ".")
+        text = "  ".join(foot_bits)
+        if text:
+            canvas.setFont("Helvetica", 7.5)
+            canvas.setFillColor(grey)
+            canvas.setStrokeColor(light)
+            canvas.line(18 * mm, 14 * mm, 18 * mm + W, 14 * mm)
+            canvas.drawString(18 * mm, 9 * mm, text[:160])
+        canvas.restoreState()
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=18 * mm, bottomMargin=15 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
-    styles = getSampleStyleSheet()
-    klein = colors.HexColor(_brand_color(entity))
-    title = ParagraphStyle("t", parent=styles["Title"], fontSize=26, textColor=klein, alignment=2)
-    company = ParagraphStyle("c", parent=styles["Normal"], fontSize=13, textColor=colors.HexColor("#09090B"), leading=16)
-    small = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#52525B"), leading=13)
-    bold = ParagraphStyle("b", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#09090B"), leading=13)
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=16 * mm, bottomMargin=18 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
 
-    logo = _entity_logo_flowable(entity, max_w_mm=45, max_h_mm=22)
-    left_cell = [logo, Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company)] if logo else Paragraph(f"<b>{entity['legal_name']}</b><br/>{entity['name']}", company)
-    header = Table([[
-        left_cell,
-        Paragraph(doc_title, title),
-    ]], colWidths=[95 * mm, 75 * mm])
-    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
+    # ---- Header: title (left) + logo & supplier (right) ----
+    sup_lines = [f"<b>{entity.get('legal_name') or entity.get('name', '')}</b>"]
+    if entity.get("address"):
+        sup_lines.append(_ml(entity["address"]))
+    sup_para = Paragraph("<br/>".join([x for x in sup_lines if x]), sup_st)
+    logo = _entity_logo_flowable(entity, max_w_mm=42, max_h_mm=20)
+    right_stack = [t for t in ([logo] if logo else []) + [Spacer(1, 3 * mm) if logo else None, sup_para] if t is not None]
+    title_stack = [Paragraph(doc_title, title_st)]
+    header = Table([[title_stack, right_stack]], colWidths=[95 * mm, W - 95 * mm])
+    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
 
-    meta = Table([
-        [Paragraph(f"<b>{party_label}</b>", bold), Paragraph(f"<b>{number_label}</b>", bold), Paragraph(number, small)],
-        [Paragraph(f"{contact.get('name','') if contact else ''}<br/>{(contact or {}).get('billing_address','') or ''}<br/>{(contact or {}).get('email','') or ''}", small),
-         Paragraph("<b>Issue Date</b>", bold), Paragraph(inv["issue_date"], small)],
-        ["", Paragraph(f"<b>{due_label}</b>", bold), Paragraph(inv["due_date"], small)],
-    ], colWidths=[95 * mm, 35 * mm, 40 * mm])
-    meta.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 3)]))
+    # ---- Customer block (left) + meta (right) ----
+    cust_bits = [f"<b>{(contact or {}).get('name', '')}</b>"]
+    if (contact or {}).get("billing_address"):
+        cust_bits.append(_ml(contact["billing_address"]))
+    if (contact or {}).get("tax_number"):
+        cust_bits.append(f"VAT Number: {contact['tax_number']}")
+    cust_para = Paragraph("<br/>".join(cust_bits), cust_st)
 
-    data = [["Description", "Qty", "Unit Price", "VAT %", "Amount"]]
+    meta_data = [
+        [Paragraph(date_label, lbl_st), Paragraph(inv.get("issue_date", ""), val_st)],
+        [Paragraph(due_label, lbl_st), Paragraph(inv.get("due_date", ""), val_st)],
+        [Paragraph(number_label, lbl_st), Paragraph(number, val_st)],
+    ]
+    if inv.get("reference"):
+        meta_data.append([Paragraph("Reference", lbl_st), Paragraph(str(inv["reference"]), val_st)])
+    if inv.get("customer_po_number"):
+        meta_data.append([Paragraph("Customer PO", lbl_st), Paragraph(str(inv["customer_po_number"]), val_st)])
+    if entity.get("tax_number"):
+        meta_data.append([Paragraph("VAT Number", lbl_st), Paragraph(str(entity["tax_number"]), val_st)])
+    meta_data.append([Paragraph("Currency", lbl_st), Paragraph(cur, val_st)])
+    meta_tbl = Table(meta_data, colWidths=[38 * mm, (W - 95 * mm) - 38 * mm])
+    meta_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 2),
+                                  ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                  ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+    party = Table([[cust_para, meta_tbl]], colWidths=[95 * mm, W - 95 * mm])
+    party.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+
+    # ---- Line items ----
+    data = [[Paragraph("Description", th_st), Paragraph("Quantity", th_st), Paragraph("Unit Price", th_st),
+             Paragraph("VAT", th_st), Paragraph(f"Amount {cur}", th_st)]]
     for l in inv["lines"]:
-        data.append([l["description"], f"{l['quantity']:g}", f"R {l['unit_price']:,.2f}",
-                     f"{l['tax_rate_percent']:g}%", f"R {l['net']:,.2f}"])
-    tbl = Table(data, colWidths=[80 * mm, 18 * mm, 30 * mm, 18 * mm, 24 * mm], repeatRows=1)
+        data.append([Paragraph(l["description"], td_st), f"{l['quantity']:,.2f}", fmt(l["unit_price"]),
+                     f"{l['tax_rate_percent']:g}%", fmt(l["net"])])
+    tbl = Table(data, colWidths=[84 * mm, 20 * mm, 26 * mm, 14 * mm, 30 * mm], repeatRows=1)
     tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), klein), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 9),
-        ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E4E4E7")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F4F5")]),
-        ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("ALIGN", (0, 0), (0, -1), "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F3F3F4")]),
+        ("LINEABOVE", (0, 0), (-1, 0), 1, rule), ("LINEBELOW", (0, 0), (-1, 0), 1, rule),
+        ("LINEBELOW", (0, -1), (-1, -1), 1, rule),
+        ("TOPPADDING", (0, 0), (-1, 0), 6), ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("TOPPADDING", (0, 1), (-1, -1), 8), ("BOTTOMPADDING", (0, 1), (-1, -1), 8),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
     ]))
 
-    totals = Table([
-        ["Subtotal", f"R {inv['subtotal']:,.2f}"],
-        ["VAT", f"R {inv['tax_total']:,.2f}"],
-        ["Total Due", f"R {inv['total']:,.2f}"],
-        ["Paid", f"R {inv.get('amount_paid', 0):,.2f}"],
-        ["Balance", f"R {money(inv['total'] - inv.get('amount_paid', 0)):,.2f}"],
-    ], colWidths=[35 * mm, 35 * mm], hAlign="RIGHT")
+    # ---- Totals (right) ----
+    tot_rows = [["Subtotal", fmt(inv["subtotal"])], ["TOTAL VAT", fmt(inv["tax_total"])],
+                [f"TOTAL {cur}", fmt(inv["total"])]]
+    if not is_quote and money(inv.get("amount_paid", 0)) > 0:
+        tot_rows.append(["Paid", fmt(inv.get("amount_paid", 0))])
+        tot_rows.append(["Balance Due", fmt(inv["total"] - inv.get("amount_paid", 0))])
+    totals = Table(tot_rows, colWidths=[40 * mm, 30 * mm], hAlign="RIGHT")
     totals.setStyle(TableStyle([
-        ("FONTSIZE", (0, 0), (-1, -1), 10), ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
-        ("LINEABOVE", (0, 2), (-1, 2), 1, klein), ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
-        ("TEXTCOLOR", (0, 2), (-1, 2), klein), ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("FONTSIZE", (0, 0), (-1, -1), 9.5), ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
+        ("LINEABOVE", (0, 2), (-1, 2), 1, rule), ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 2), (-1, 2), 11),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
     ]))
 
-    elements = [header, Spacer(1, 8 * mm), meta, Spacer(1, 8 * mm), tbl, Spacer(1, 6 * mm), totals]
-    doc.build(elements)
+    # ---- Terms / banking (left) ----
+    terms_flow = []
+    if not is_quote:
+        terms_flow.append(Paragraph(f"<b>Due Date:</b> {inv.get('due_date', '')}", terms_st))
+        terms_flow.append(Spacer(1, 2 * mm))
+    bank_lines = []
+    if entity.get("bank_account_name"):
+        bank_lines.append(f"<b>Account Holder:</b> {entity['bank_account_name']}")
+    if entity.get("bank_name"):
+        bank_lines.append(f"<b>Bank:</b> {entity['bank_name']}")
+    if entity.get("bank_account_number"):
+        bank_lines.append(f"<b>Account Number:</b> {entity['bank_account_number']}")
+    if entity.get("bank_branch_code"):
+        bank_lines.append(f"<b>Branch Code:</b> {entity['bank_branch_code']}")
+    if entity.get("bank_account_type"):
+        bank_lines.append(f"<b>Account Type:</b> {entity['bank_account_type']}")
+    if bank_lines:
+        terms_flow.append(Paragraph("<br/>".join(bank_lines), terms_st))
+    free_terms = entity.get("quote_terms") if is_quote else entity.get("invoice_terms")
+    if free_terms:
+        terms_flow.append(Spacer(1, 2 * mm))
+        terms_flow.append(Paragraph("<b>Terms</b>", terms_h))
+        terms_flow.append(Paragraph(_ml(free_terms), terms_st))
+    if inv.get("notes"):
+        terms_flow.append(Spacer(1, 2 * mm))
+        terms_flow.append(Paragraph("<b>Notes</b>", terms_h))
+        terms_flow.append(Paragraph(_ml(inv["notes"]), terms_st))
+
+    bottom = Table([[terms_flow or [Spacer(1, 1)], totals]], colWidths=[95 * mm, W - 95 * mm])
+    bottom.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+
+    elements = [header, Spacer(1, 6 * mm)]
+    elements += [party, Spacer(1, 7 * mm), tbl, Spacer(1, 7 * mm), bottom]
+    doc.build(elements, onFirstPage=footer, onLaterPages=footer)
     buf.seek(0)
-    return StreamingResponse(buf, media_type="application/pdf",
+    data = buf.getvalue()
+    if as_bytes:
+        return data, number
+    return StreamingResponse(io.BytesIO(data), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="{number}.pdf"'})
 
 
@@ -1318,6 +1510,7 @@ class BillInput(BaseModel):
     issue_date: str
     due_date: str
     currency: str = "ZAR"
+    exchange_rate: float = 1.0
     reference: Optional[str] = ""
     status: str = "draft"  # draft/awaiting
     lines: List[BillLineInput]
@@ -1352,30 +1545,32 @@ async def _post_bill_journal(entity_id: str, bill: dict, user: dict):
     vat_in = await _account_by_code(entity_id, "1400")  # VAT Input
     if not ap:
         raise HTTPException(status_code=400, detail="Accounts Payable (2000) account missing")
+    rate = bill.get("exchange_rate", 1.0) or 1.0
     lines = []
     for l in bill["lines"]:
         lines.append({
             "id": str(uuid.uuid4()), "account_id": l["account_id"], "account_code": l["account_code"],
-            "account_name": l["account_name"], "debit": l["net"], "credit": 0.0,
+            "account_name": l["account_name"], "debit": money(l["net"] * rate), "credit": 0.0,
             "description": l["description"], "contact_id": bill["contact_id"], "tracking_category_id": None,
         })
     if bill["tax_total"] > 0 and vat_in:
         lines.append({
             "id": str(uuid.uuid4()), "account_id": vat_in["id"], "account_code": vat_in["code"],
-            "account_name": vat_in["name"], "debit": bill["tax_total"], "credit": 0.0,
+            "account_name": vat_in["name"], "debit": money(bill["tax_total"] * rate), "credit": 0.0,
             "description": f"VAT on {bill['bill_number']}", "contact_id": bill["contact_id"], "tracking_category_id": None,
         })
     lines.append({
         "id": str(uuid.uuid4()), "account_id": ap["id"], "account_code": ap["code"], "account_name": ap["name"],
-        "debit": 0.0, "credit": bill["total"], "description": f"Bill {bill['bill_number']}",
+        "debit": 0.0, "credit": money(bill["total"] * rate), "description": f"Bill {bill['bill_number']}",
         "contact_id": bill["contact_id"], "tracking_category_id": None,
     })
+    je_total = money(bill["total"] * rate)
     je = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "date": bill["issue_date"],
         "reference": bill["bill_number"], "narration": f"Supplier bill {bill['bill_number']}",
         "source_type": "bill", "source_id": bill["id"], "created_by": user["id"],
         "created_by_name": user.get("full_name"), "status": "posted",
-        "total_debit": bill["total"], "total_credit": bill["total"], "lines": lines,
+        "total_debit": je_total, "total_credit": je_total, "lines": lines,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.journal_entries.insert_one({**je})
@@ -1408,6 +1603,128 @@ async def get_bill(entity_id: str, bill_id: str, user: dict = Depends(current_us
     return b
 
 
+def _parse_json_block(text):
+    if not text:
+        return None
+    m = re.search(r"\{.*\}", text.strip(), re.DOTALL)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except Exception:
+        return None
+
+
+def _safe_iso_date(v):
+    if not v:
+        return ""
+    s = str(v).strip()[:10]
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+        return s
+    except Exception:
+        return ""
+
+
+_AI_EXTRACT_PROMPT = """Extract the details of this supplier invoice / bill PDF and return ONLY a JSON object (no markdown fences, no prose) with EXACTLY this shape:
+{
+  "supplier_name": string,
+  "supplier_tax_number": string,
+  "invoice_number": string,
+  "issue_date": "YYYY-MM-DD",
+  "due_date": "YYYY-MM-DD",
+  "currency": "ZAR" | "USD" | "EUR" | "GBP",
+  "line_items": [ {"description": string, "quantity": number, "unit_price": number, "tax_percent": number} ],
+  "subtotal": number,
+  "tax_total": number,
+  "total": number
+}
+Rules: Use 0 for unknown numbers and "" for unknown strings. quantity defaults to 1. unit_price is the price per unit EXCLUDING tax. tax_percent is the VAT rate on that line (e.g. 15 for 15%, 0 if none). If no due date is present, use the issue date. Dates must be ISO YYYY-MM-DD. Amounts are plain numbers, no currency symbols or thousands separators."""
+
+
+@api.post("/entities/{entity_id}/bills/ai-extract")
+async def ai_extract_bill(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
+    """Read a supplier-bill PDF with Gemini 3 Flash and return structured fields
+    for the user to review before saving as a DRAFT bill."""
+    await require_entity_access(user, entity_id, "bookkeeper")
+    is_pdf = (file.content_type or "") == "application/pdf" or (file.filename or "").lower().endswith(".pdf")
+    if not is_pdf:
+        raise HTTPException(status_code=400, detail="Please upload a PDF file.")
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PDF too large (max 15MB).")
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+    tmp.write(data); tmp.flush(); tmp.close()
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+        chat = LlmChat(
+            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"bill-extract-{uuid.uuid4().hex}",
+            system_message="You extract structured accounting data from invoice PDFs and reply with strict JSON only.",
+        ).with_model("gemini", "gemini-3-flash-preview")
+        pdf_file = FileContentWithMimeType(file_path=tmp.name, mime_type="application/pdf")
+        raw = await chat.send_message(UserMessage(text=_AI_EXTRACT_PROMPT, file_contents=[pdf_file]))
+    except Exception as e:
+        logger.error("AI bill extract failed: %s", e)
+        raise HTTPException(status_code=502, detail="Could not read the PDF with AI. Please try again or enter the bill manually.")
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except Exception:
+            pass
+    parsed = _parse_json_block(raw)
+    if not parsed:
+        raise HTTPException(status_code=422, detail="The AI could not extract structured data from this PDF.")
+    name = (parsed.get("supplier_name") or "").strip()
+    match = None
+    if name:
+        match = await db.contacts.find_one(
+            {"entity_id": entity_id, "type": {"$in": ["supplier", "both"]},
+             "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}, {"_id": 0})
+    cur = (parsed.get("currency") or "ZAR").upper()
+    if cur not in ("ZAR", "USD", "EUR", "GBP"):
+        cur = "ZAR"
+    lines = []
+    for li in (parsed.get("line_items") or []):
+        try:
+            qty = float(li.get("quantity") or 1) or 1
+        except Exception:
+            qty = 1
+        try:
+            price = float(li.get("unit_price") or 0)
+        except Exception:
+            price = 0.0
+        try:
+            txp = float(li.get("tax_percent") or 0)
+        except Exception:
+            txp = 0.0
+        lines.append({"description": str(li.get("description") or "Item"),
+                      "quantity": qty, "unit_price": price, "tax_percent": txp})
+    if not lines:
+        base = 0.0
+        try:
+            base = float(parsed.get("subtotal") or parsed.get("total") or 0)
+        except Exception:
+            base = 0.0
+        lines = [{"description": str(parsed.get("invoice_number") or "Imported bill"),
+                  "quantity": 1, "unit_price": base, "tax_percent": 0}]
+    def _num(v):
+        try:
+            return float(v or 0)
+        except Exception:
+            return 0.0
+    issue = _safe_iso_date(parsed.get("issue_date"))
+    return {
+        "supplier_name": name, "supplier_tax_number": parsed.get("supplier_tax_number") or "",
+        "matched_contact_id": (match or {}).get("id"),
+        "matched_contact_name": (match or {}).get("name"),
+        "invoice_number": str(parsed.get("invoice_number") or ""),
+        "issue_date": issue, "due_date": _safe_iso_date(parsed.get("due_date")) or issue,
+        "currency": cur, "lines": lines,
+        "subtotal": _num(parsed.get("subtotal")), "tax_total": _num(parsed.get("tax_total")),
+        "total": _num(parsed.get("total")),
+    }
+
+
 @api.post("/entities/{entity_id}/bills")
 async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "bookkeeper")
@@ -1421,7 +1738,7 @@ async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(curr
     bill = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
         "bill_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
-        "currency": body.currency, "exchange_rate": 1.0, "reference": body.reference or "",
+        "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0), "reference": body.reference or "",
         "status": body.status if body.status in ("draft", "awaiting") else "draft",
         "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
         "amount_paid": 0.0, "journal_entry_id": None, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1444,6 +1761,7 @@ async def update_bill(entity_id: str, bill_id: str, body: BillInput, user: dict 
         raise HTTPException(status_code=400, detail="Only draft bills can be edited")
     computed, subtotal, tax_total, total = await _compute_bill(entity_id, body.lines)
     update = {"contact_id": body.contact_id, "issue_date": body.issue_date, "due_date": body.due_date,
+              "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0),
               "reference": body.reference or "", "lines": computed, "subtotal": subtotal,
               "tax_total": tax_total, "total": total, "status": body.status}
     if body.status == "awaiting":
@@ -1481,18 +1799,20 @@ async def pay_bill(entity_id: str, bill_id: str, body: PaymentInput, user: dict 
     outstanding = money(b["total"] - b.get("amount_paid", 0))
     amount = money(body.amount)
     if amount <= 0 or amount > outstanding + 0.001:
-        raise HTTPException(status_code=400, detail=f"Payment must be between 0 and R{outstanding:,.2f}")
+        raise HTTPException(status_code=400, detail=f"Payment must be between 0 and {outstanding:,.2f}")
+    rate = b.get("exchange_rate", 1.0) or 1.0
+    base = money(amount * rate)
     je = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.date,
         "reference": await _next_number(entity_id, db.journal_entries, "PMT"),
         "narration": f"Payment for {b['bill_number']}", "source_type": "payment",
         "source_id": b["id"], "created_by": user["id"], "created_by_name": user.get("full_name"),
-        "status": "posted", "total_debit": amount, "total_credit": amount,
+        "status": "posted", "total_debit": base, "total_credit": base,
         "lines": [
             {"id": str(uuid.uuid4()), "account_id": ap["id"], "account_code": ap["code"], "account_name": ap["name"],
-             "debit": amount, "credit": 0.0, "description": f"Payment {b['bill_number']}", "contact_id": b["contact_id"], "tracking_category_id": None},
+             "debit": base, "credit": 0.0, "description": f"Payment {b['bill_number']}", "contact_id": b["contact_id"], "tracking_category_id": None},
             {"id": str(uuid.uuid4()), "account_id": bank["id"], "account_code": bank["code"], "account_name": bank["name"],
-             "debit": 0.0, "credit": amount, "description": f"Payment {b['bill_number']}", "contact_id": b["contact_id"], "tracking_category_id": None},
+             "debit": 0.0, "credit": base, "description": f"Payment {b['bill_number']}", "contact_id": b["contact_id"], "tracking_category_id": None},
         ],
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1816,6 +2136,7 @@ class BankTxnRow(BaseModel):
 
 class BankImportInput(BaseModel):
     rows: List[BankTxnRow]
+    statement_name: Optional[str] = ""
 
 
 class MatchInput(BaseModel):
@@ -1886,6 +2207,9 @@ async def import_bank_transactions(entity_id: str, bank_id: str, body: BankImpor
     ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
     if not ba:
         raise HTTPException(status_code=404, detail="Bank account not found")
+    batch_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    statement_name = (body.statement_name or "").strip() or f"Import {now[:10]}"
     created = 0
     docs = []
     for row in body.rows:
@@ -1897,12 +2221,192 @@ async def import_bank_transactions(entity_id: str, bank_id: str, body: BankImpor
             "id": str(uuid.uuid4()), "bank_account_id": bank_id, "entity_id": entity_id,
             "date": row.date, "description": row.description or "", "amount": amount,
             "direction": direction, "status": "unreconciled", "matched_journal_entry_id": None,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "import_batch_id": batch_id, "statement_name": statement_name, "created_at": now,
         })
         created += 1
     if docs:
         await db.bank_transactions.insert_many(docs)
-    return {"imported": created}
+    return {"imported": created, "batch_id": batch_id, "statement_name": statement_name}
+
+
+@api.get("/entities/{entity_id}/bank-accounts/{bank_id}/batches")
+async def list_bank_batches(entity_id: str, bank_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    txns = await db.bank_transactions.find({"bank_account_id": bank_id, "entity_id": entity_id}, {"_id": 0}).to_list(50000)
+    batches = {}
+    for t in txns:
+        bid = t.get("import_batch_id") or "legacy"
+        b = batches.setdefault(bid, {"batch_id": bid, "statement_name": t.get("statement_name") or "Earlier import",
+                                     "count": 0, "reconciled": 0, "date_from": t["date"], "date_to": t["date"],
+                                     "imported_at": t.get("created_at", "")})
+        b["count"] += 1
+        if t.get("status") == "matched":
+            b["reconciled"] += 1
+        b["date_from"] = min(b["date_from"], t["date"])
+        b["date_to"] = max(b["date_to"], t["date"])
+    out = sorted(batches.values(), key=lambda x: x["imported_at"], reverse=True)
+    return out
+
+
+@api.delete("/entities/{entity_id}/bank-accounts/{bank_id}/batches/{batch_id}")
+async def delete_bank_batch(entity_id: str, bank_id: str, batch_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    q = {"bank_account_id": bank_id, "entity_id": entity_id}
+    q["import_batch_id"] = {"$exists": False} if batch_id == "legacy" else batch_id
+    txns = await db.bank_transactions.find(q, {"_id": 0}).to_list(50000)
+    if not txns:
+        raise HTTPException(status_code=404, detail="No transactions found for this statement")
+    txn_ids = [t["id"] for t in txns]
+    # Remove categorisation journal entries that were created from these bank transactions
+    je_removed = await db.journal_entries.delete_many({"entity_id": entity_id, "source_type": "bank", "source_id": {"$in": txn_ids}})
+    deleted = await db.bank_transactions.delete_many(q)
+    await _audit(entity_id, user, "delete", "bank_transactions", batch_id, "Statement", f"Deleted {deleted.deleted_count} txns · {je_removed.deleted_count} entries")
+    return {"ok": True, "deleted": deleted.deleted_count, "entries_removed": je_removed.deleted_count}
+
+
+_BANK_STMT_PROMPT = """This PDF is a bank statement. Extract EVERY transaction row and return ONLY a JSON object:
+{ "rows": [ {"date": "YYYY-MM-DD", "description": string, "amount": number, "direction": "in" | "out"} ] }
+Rules: The statement has columns like Date, Description, Payments, Deposits, Bank fees, Balance. A value in Deposits is money IN (direction "in"); a value in Payments or Bank fees is money OUT (direction "out"). Set amount to the POSITIVE transaction value (never the running Balance). Combine a payment and its bank fee into separate rows if both appear. Convert dates like "09 Mar 26" to ISO 2026-03-09. SKIP any opening-balance / closing-balance / brought-forward summary lines that have no payment or deposit value. Amounts are plain numbers with no symbols, signs or thousands separators."""
+
+
+def _sync_gemini_extract(pdf_path: str, prompt: str, session_id: str) -> str:
+    """Run the (blocking) Gemini call in its own event loop inside a worker thread
+    so a long statement read never blocks the main FastAPI event loop."""
+    import asyncio as _asyncio
+    from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+
+    async def _inner():
+        chat = LlmChat(
+            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=session_id,
+            system_message="You extract bank-statement transactions from PDFs and reply with strict JSON only.",
+        ).with_model("gemini", "gemini-3-flash-preview")
+        pdf_file = FileContentWithMimeType(file_path=pdf_path, mime_type="application/pdf")
+        return await chat.send_message(UserMessage(text=prompt, file_contents=[pdf_file]))
+
+    loop = _asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(_inner())
+    finally:
+        loop.close()
+
+
+async def _run_bank_extract(job_id: str, pdf_bytes: bytes):
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+    tmp.write(pdf_bytes); tmp.flush(); tmp.close()
+    try:
+        raw = await asyncio.to_thread(_sync_gemini_extract, tmp.name, _BANK_STMT_PROMPT, f"bankstmt-{job_id}")
+        parsed = _parse_json_block(raw)
+        if not parsed:
+            await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "error", "error": "The AI could not extract transactions from this PDF."}})
+            return
+        rows = []
+        for r in (parsed.get("rows") or []):
+            d = _safe_iso_date(r.get("date"))
+            try:
+                amt = float(r.get("amount") or 0)
+            except Exception:
+                amt = 0.0
+            if not d or amt == 0:
+                continue
+            direction = (r.get("direction") or "").lower()
+            if direction not in ("in", "out"):
+                direction = "out"
+            rows.append({"date": d, "description": str(r.get("description") or ""), "amount": round(abs(amt), 2), "direction": direction})
+        await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "done", "rows": rows, "count": len(rows)}})
+    except Exception as e:
+        logger.error("AI bank statement extract failed: %s", e)
+        await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "error", "error": "Could not read the statement with AI. Please try again or import a CSV."}})
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except Exception:
+            pass
+
+
+@api.post("/entities/{entity_id}/bank-accounts/{bank_id}/ai-extract")
+async def ai_extract_bank_statement(entity_id: str, bank_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
+    """Start a background job to read a bank-statement PDF with Gemini (statements
+    can be many pages, so this runs async — poll the status endpoint for results)."""
+    await require_entity_access(user, entity_id, "bookkeeper")
+    ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
+    if not ba:
+        raise HTTPException(status_code=404, detail="Bank account not found")
+    is_pdf = (file.content_type or "") == "application/pdf" or (file.filename or "").lower().endswith(".pdf")
+    if not is_pdf:
+        raise HTTPException(status_code=400, detail="Please upload a PDF bank statement.")
+    data = await file.read()
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PDF too large (max 20MB).")
+    job_id = str(uuid.uuid4())
+    await db.extract_jobs.insert_one({
+        "id": job_id, "entity_id": entity_id, "bank_id": bank_id, "type": "bank_statement",
+        "status": "processing", "statement_name": file.filename or "Statement",
+        "rows": [], "count": 0, "error": None, "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    asyncio.create_task(_run_bank_extract(job_id, data))
+    return {"job_id": job_id, "status": "processing", "statement_name": file.filename or "Statement"}
+
+
+@api.get("/entities/{entity_id}/bank-accounts/{bank_id}/ai-extract/{job_id}")
+async def bank_extract_status(entity_id: str, bank_id: str, job_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    job = await db.extract_jobs.find_one({"id": job_id, "entity_id": entity_id}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Extraction job not found")
+    return job
+
+
+# ===========================================================================
+# Admin: reset / wipe company (transactional) data
+# ===========================================================================
+RESET_CATEGORIES = {
+    "sales": ["invoices", "quotes", "sales_orders"],
+    "purchases": ["bills", "purchase_orders"],
+    "bank_reconciliation": ["bank_transactions"],  # + bank journal entries handled below
+    "opening_balances": [],  # opening-balance journal entries handled below
+    "journal_entries": ["journal_entries"],
+    "inventory": ["inventory_items", "stock_movements"],
+    "fixed_assets": ["fixed_assets"],
+    "projects": ["projects", "time_entries", "project_costs"],
+    "recurring": ["recurring_invoices", "recurring_bills"],
+    "audit": ["audit_log"],
+}
+
+
+class ResetDataInput(BaseModel):
+    categories: List[str]
+    confirm_name: str
+
+
+@api.post("/entities/{entity_id}/reset-data")
+async def reset_entity_data(entity_id: str, body: ResetDataInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    entity = await db.entities.find_one({"id": entity_id})
+    if not entity:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    if (body.confirm_name or "").strip() != entity.get("name"):
+        raise HTTPException(status_code=400, detail="Type the exact company name to confirm the reset.")
+    result = {}
+    for cat in body.categories:
+        if cat not in RESET_CATEGORIES:
+            continue
+        for coll_name in RESET_CATEGORIES[cat]:
+            r = await db[coll_name].delete_many({"entity_id": entity_id})
+            result[coll_name] = result.get(coll_name, 0) + r.deleted_count
+        if cat == "bank_reconciliation":
+            r = await db.journal_entries.delete_many({"entity_id": entity_id, "source_type": "bank"})
+            result["bank_journal_entries"] = r.deleted_count
+        if cat == "opening_balances":
+            r = await db.journal_entries.delete_many({"entity_id": entity_id, "source_type": "opening_balance"})
+            result["opening_balance_entries"] = r.deleted_count
+        if cat == "journal_entries":
+            # keep opening balances unless that category is also selected
+            keep = "opening_balances" not in body.categories
+            if keep:
+                await db.journal_entries.delete_many({"entity_id": entity_id, "source_type": {"$ne": "opening_balance"}})
+    await _audit(entity_id, user, "reset", "entities", entity_id, entity.get("name"), f"Wiped: {', '.join(body.categories)}")
+    logger.warning("DATA RESET on entity %s by %s: %s", entity_id, user.get("email"), result)
+    return {"ok": True, "deleted": result}
 
 
 @api.get("/entities/{entity_id}/bank-accounts/{bank_id}/transactions")
@@ -2593,6 +3097,7 @@ class QuoteLineInput(BaseModel):
     unit_price: float = 0
     account_id: str
     tax_rate_id: Optional[str] = None
+    product_id: Optional[str] = None
 
 
 class QuoteInput(BaseModel):
@@ -3339,6 +3844,164 @@ async def receive_inventory(entity_id: str, item_id: str, body: InventoryReceive
     return {"ok": True, "quantity_on_hand": new_qty, "unit_cost": new_cost, "journal_entry_id": je_id}
 
 
+class StockAdjustInput(BaseModel):
+    quantity: float  # negative = write-off/loss, positive = found/increase
+    date: str
+    reason: str
+    reference: Optional[str] = ""
+
+
+@api.post("/entities/{entity_id}/inventory/{item_id}/adjust")
+async def adjust_inventory(entity_id: str, item_id: str, body: StockAdjustInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    item = await db.inventory_items.find_one({"id": item_id, "entity_id": entity_id}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    if body.quantity == 0:
+        raise HTTPException(status_code=400, detail="Adjustment quantity cannot be zero")
+    if not body.reason.strip():
+        raise HTTPException(status_code=400, detail="A reason is required for stock adjustments")
+    unit_cost = money(item.get("unit_cost", 0) or 0)
+    qty = money(body.quantity)
+    new_qty = money((item.get("quantity_on_hand", 0) or 0) + qty)
+    value = money(abs(qty) * unit_cost)
+    inv_acc = await _account_by_code(entity_id, "1200")
+    wo_acc = await _account_by_code(entity_id, "5000")  # write-off/adjustment through COGS
+    je_id = None
+    if value > 0 and inv_acc and wo_acc:
+        if qty < 0:
+            dr, cr = wo_acc, inv_acc  # write-off: expense stock out
+        else:
+            dr, cr = inv_acc, wo_acc  # increase: bring stock in, credit expense
+        je = {
+            "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.date,
+            "reference": await _next_number(entity_id, db.journal_entries, "ADJ"),
+            "narration": f"Stock adjustment — {item['name']} ({body.reason})", "source_type": "inventory",
+            "source_id": item_id, "created_by": user["id"], "created_by_name": user.get("full_name"),
+            "status": "posted", "total_debit": value, "total_credit": value,
+            "lines": [
+                {"id": str(uuid.uuid4()), "account_id": dr["id"], "account_code": dr["code"], "account_name": dr["name"],
+                 "debit": value, "credit": 0.0, "description": f"Stock adjustment — {item['name']}", "contact_id": None, "tracking_category_id": None},
+                {"id": str(uuid.uuid4()), "account_id": cr["id"], "account_code": cr["code"], "account_name": cr["name"],
+                 "debit": 0.0, "credit": value, "description": f"Stock adjustment — {item['name']}", "contact_id": None, "tracking_category_id": None},
+            ],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.journal_entries.insert_one({**je})
+        je_id = je["id"]
+    await db.inventory_items.update_one({"id": item_id}, {"$set": {"quantity_on_hand": new_qty}})
+    await _record_movement(entity_id, item_id, body.date, "adjustment", qty, unit_cost, new_qty, body.reason)
+    await _audit(entity_id, user, "adjust", "inventory", item_id, item["name"],
+                 f"{'+' if qty > 0 else ''}{qty} · {body.reason}")
+    return {"ok": True, "quantity_on_hand": new_qty, "journal_entry_id": je_id}
+
+
+# ------------------------- Reorder Report -------------------------
+async def _reorder_rows(entity_id):
+    items = await db.inventory_items.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    out = []
+    for it in items:
+        rl = money(it.get("reorder_level", 0) or 0)
+        qoh = money(it.get("quantity_on_hand", 0) or 0)
+        if rl > 0 and qoh <= rl:
+            target = money(rl * 2)
+            suggested = money(max(target - qoh, rl))
+            out.append({
+                "id": it["id"], "name": it["name"], "sku": it.get("sku", ""),
+                "quantity_on_hand": qoh, "reorder_level": rl,
+                "suggested_qty": suggested, "unit_cost": money(it.get("unit_cost", 0) or 0),
+                "est_cost": money(suggested * (it.get("unit_cost", 0) or 0)),
+            })
+    out.sort(key=lambda i: (i["quantity_on_hand"] - i["reorder_level"]))
+    return out
+
+
+@api.get("/entities/{entity_id}/reports/reorder")
+async def reorder_report(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    rows = await _reorder_rows(entity_id)
+    return {"rows": rows, "total_est_cost": money(sum(r["est_cost"] for r in rows))}
+
+
+@api.get("/entities/{entity_id}/reports/reorder/export")
+async def reorder_report_export(entity_id: str, format: str = "pdf", user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    entity = await _fetch_entity(entity_id)
+    rows = await _reorder_rows(entity_id)
+    headers = ["Item", "SKU", "On Hand", "Reorder Level", "Suggested Qty", "Unit Cost", "Est. Cost"]
+    data = [[r["name"], r["sku"], f"{r['quantity_on_hand']:g}", f"{r['reorder_level']:g}",
+             f"{r['suggested_qty']:g}", f"{r['unit_cost']:,.2f}", f"{r['est_cost']:,.2f}"] for r in rows]
+    if format == "excel":
+        return _excel_response("reorder-report", headers, data)
+    return _pdf_response("Reorder Report", "Items at or below reorder level", headers, data, "reorder-report", entity)
+
+
+
+# ------------------------- Products & Services -------------------------
+class ProductInput(BaseModel):
+    name: str
+    code: Optional[str] = ""
+    description: Optional[str] = ""
+    type: str = "service"  # service / product
+    sales_price: float = 0
+    sales_account_id: Optional[str] = None
+    tax_rate_id: Optional[str] = None
+    purchase_price: float = 0
+    purchase_account_id: Optional[str] = None
+    inventory_item_id: Optional[str] = None
+    is_active: bool = True
+
+
+@api.get("/entities/{entity_id}/products")
+async def list_products(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    items = await db.products.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
+    accounts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    for p in items:
+        sa = accounts.get(p.get("sales_account_id"))
+        p["sales_account_name"] = f"{sa['code']} — {sa['name']}" if sa else ""
+    items.sort(key=lambda i: (i.get("name") or "").lower())
+    return items
+
+
+@api.post("/entities/{entity_id}/products")
+async def create_product(entity_id: str, body: ProductInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="Item name is required")
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, **body.model_dump(),
+           "name": body.name.strip(), "sales_price": money(body.sales_price),
+           "purchase_price": money(body.purchase_price),
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.products.insert_one({**doc})
+    doc.pop("_id", None)
+    await _audit(entity_id, user, "create", "products", doc["id"], doc["name"], "Created catalogue item")
+    return doc
+
+
+@api.put("/entities/{entity_id}/products/{product_id}")
+async def update_product(entity_id: str, product_id: str, body: ProductInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.products.find_one({"id": product_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Item not found")
+    await db.products.update_one({"id": product_id}, {"$set": {
+        **body.model_dump(), "name": body.name.strip(),
+        "sales_price": money(body.sales_price), "purchase_price": money(body.purchase_price)}})
+    await _audit(entity_id, user, "update", "products", product_id, body.name.strip(), "Edited catalogue item")
+    return await db.products.find_one({"id": product_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/products/{product_id}")
+async def delete_product(entity_id: str, product_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    r = await db.products.delete_one({"id": product_id, "entity_id": entity_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"ok": True}
+
+
+
 # ------------------------- Asset Disposal Report -------------------------
 async def _disposal_rows(entity_id, date_from, date_to):
     q = {"entity_id": entity_id, "status": "disposed"}
@@ -3397,8 +4060,6 @@ async def root():
     return {"message": "Hapo Group Accounting API", "status": "ok"}
 
 
-app.include_router(api)
-
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -3406,6 +4067,792 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------------------------------------------------------------------------
+# Email delivery — quotes, invoices & payment reminders (Emergent Resend)
+# ---------------------------------------------------------------------------
+class EmailSendInput(BaseModel):
+    to: Optional[EmailStr] = None
+    message: Optional[str] = ""
+
+
+def _zar(v):
+    return f"R {money(v):,.2f}"
+
+
+async def _make_doc_link(entity_id, doc_type, doc_id, doc_kind):
+    """Create a first-party, single-document download link (60-day expiry).
+    The managed email proxy strips attachments, so the PDF is served via this
+    tokenised public URL on the app's own domain (G3-compliant)."""
+    token = uuid.uuid4().hex + uuid.uuid4().hex
+    await db.document_tokens.insert_one({
+        "token": token, "entity_id": entity_id, "doc_type": doc_type,
+        "doc_id": doc_id, "doc_kind": doc_kind,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=60)).isoformat(),
+    })
+    return f"{PUBLIC_BASE}/api/public/documents/{token}"
+
+
+@api.get("/public/documents/{token}")
+async def public_document(token: str):
+    rec = await db.document_tokens.find_one({"token": token}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Document not found or link expired.")
+    if rec.get("expires_at") and rec["expires_at"] < datetime.now(timezone.utc).isoformat():
+        raise HTTPException(status_code=410, detail="This download link has expired.")
+    entity = await _fetch_entity(rec["entity_id"])
+    coll = db.invoices if rec["doc_type"] == "invoice" else db.quotes
+    doc = await coll.find_one({"id": rec["doc_id"]}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    contact = await db.contacts.find_one({"id": doc["contact_id"]}, {"_id": 0})
+    pdf_bytes, number = _invoice_pdf(entity, contact, doc, rec.get("doc_kind", "invoice"), as_bytes=True)
+    return StreamingResponse(io.BytesIO(pdf_bytes), media_type="application/pdf",
+                             headers={"Content-Disposition": f'inline; filename="{number}.pdf"'})
+
+
+@api.get("/public/entities/{entity_id}/logo")
+async def public_entity_logo(entity_id: str):
+    """Public logo for branded emails (brand asset already shown on customer PDFs)."""
+    entity = await db.entities.find_one({"id": entity_id})
+    if not entity or not entity.get("logo_path"):
+        raise HTTPException(status_code=404, detail="No logo")
+    data, ct = get_object(entity["logo_path"])
+    return Response(content=data, media_type=entity.get("logo_content_type", ct))
+
+
+async def _email_document(entity_id, doc, kind, to, message, user, heading_prefix, reminder=False):
+    entity = await _fetch_entity(entity_id)
+    contact = await db.contacts.find_one({"id": doc["contact_id"]}, {"_id": 0})
+    recipient = (to or (contact or {}).get("email") or "").strip()
+    if not recipient:
+        raise HTTPException(status_code=400, detail="No email address for this contact. Add one to the contact or enter a recipient.")
+    doc_kind = "invoice" if kind == "invoice" else kind
+    _, number = _invoice_pdf(entity, contact, doc, doc_kind, as_bytes=True)
+    cur = doc.get("currency") or "ZAR"
+    balance = money(doc.get("total", 0) - doc.get("amount_paid", 0))
+    heading = f"{heading_prefix} {number}"
+    meta = [("Number", number), ("Date", doc.get("issue_date", ""))]
+    meta.append(("Expiry" if kind == "quote" else "Due Date", doc.get("due_date", "")))
+    meta.append((f"Total ({cur})", f"{money(doc.get('total', 0)):,.2f}"))
+    if reminder:
+        meta.append((f"Balance Due ({cur})", f"{balance:,.2f}"))
+    logo_url = f"{PUBLIC_BASE}/api/public/entities/{entity_id}/logo" if entity.get("logo_path") else None
+    download_url = await _make_doc_link(entity_id, doc_type=("invoice" if kind == "invoice" else "quote"),
+                                        doc_id=doc["id"], doc_kind=doc_kind)
+    download_label = "Download Quote (PDF)" if kind == "quote" else "Download Invoice (PDF)"
+    html = render_email(entity.get("name", "Hapo Group"), heading, message, meta,
+                        logo_url=logo_url, download_url=download_url, download_label=download_label)
+    subject = f"{heading} from {entity.get('name', 'Hapo Group')}"
+    eid = await send_email(to=recipient, subject=subject, html=html)
+    return recipient, eid, number
+
+
+@api.post("/entities/{entity_id}/invoices/{invoice_id}/email")
+async def email_invoice(entity_id: str, invoice_id: str, body: EmailSendInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    recipient, eid, number = await _email_document(entity_id, inv, "invoice", body.to, body.message, user, "Invoice")
+    await db.invoices.update_one({"id": invoice_id}, {"$set": {"last_emailed_at": datetime.now(timezone.utc).isoformat(), "last_emailed_to": recipient}})
+    await _audit(entity_id, user, "email", "invoices", invoice_id, number, f"Emailed to {recipient}")
+    return {"ok": True, "to": recipient, "email_id": eid}
+
+
+@api.post("/entities/{entity_id}/quotes/{quote_id}/email")
+async def email_quote(entity_id: str, quote_id: str, body: EmailSendInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    qt = await db.quotes.find_one({"id": quote_id, "entity_id": entity_id}, {"_id": 0})
+    if not qt:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    recipient, eid, number = await _email_document(entity_id, qt, "quote", body.to, body.message, user, "Quote")
+    await db.quotes.update_one({"id": quote_id}, {"$set": {"last_emailed_at": datetime.now(timezone.utc).isoformat(), "last_emailed_to": recipient}})
+    if qt.get("status") == "draft":
+        await db.quotes.update_one({"id": quote_id}, {"$set": {"status": "sent"}})
+    await _audit(entity_id, user, "email", "quotes", quote_id, number, f"Emailed to {recipient}")
+    return {"ok": True, "to": recipient, "email_id": eid}
+
+
+@api.post("/entities/{entity_id}/invoices/{invoice_id}/reminder")
+async def email_invoice_reminder(entity_id: str, invoice_id: str, body: EmailSendInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    inv = await db.invoices.find_one({"id": invoice_id, "entity_id": entity_id}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if inv.get("status") in ("draft", "void", "paid"):
+        raise HTTPException(status_code=400, detail="Reminders are only for unpaid, sent invoices.")
+    recipient, eid, number = await _email_document(entity_id, inv, "invoice", body.to, body.message, user, "Payment Reminder —", reminder=True)
+    await db.invoices.update_one({"id": invoice_id}, {"$set": {"last_reminded_at": datetime.now(timezone.utc).isoformat()}})
+    await _audit(entity_id, user, "reminder", "invoices", invoice_id, number, f"Reminder emailed to {recipient}")
+    return {"ok": True, "to": recipient, "email_id": eid}
+
+
+async def _run_payment_reminders():
+    today = datetime.now(timezone.utc).date().isoformat()
+    sys_user = {"id": "system", "full_name": "System"}
+    sent = 0
+    invoices = await db.invoices.find({"status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(5000)
+    for inv in invoices:
+        if inv.get("due_date", "") >= today:
+            continue
+        if money(inv.get("total", 0) - inv.get("amount_paid", 0)) <= 0:
+            continue
+        contact = await db.contacts.find_one({"id": inv["contact_id"]}, {"_id": 0})
+        if not (contact or {}).get("email"):
+            continue
+        entity = await _fetch_entity(inv["entity_id"])
+        msg = (f"This is a friendly reminder that invoice {inv['invoice_number']} is now overdue. "
+               f"Please arrange payment at your earliest convenience. Use the download button below to view your copy.")
+        try:
+            await _email_document(inv["entity_id"], inv, "invoice", None, msg, sys_user, "Payment Reminder —", reminder=True)
+            await db.invoices.update_one({"id": inv["id"]}, {"$set": {"last_reminded_at": datetime.now(timezone.utc).isoformat()}})
+            sent += 1
+        except Exception as e:
+            logger.error("Reminder failed for %s: %s", inv.get("invoice_number"), e)
+    logger.info("Payment reminders sent: %d", sent)
+
+
+@api.post("/cron/payment-reminders")
+async def cron_payment_reminders(authorization: Optional[str] = Header(None)):
+    token = (authorization or "").replace("Bearer ", "").strip()
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    asyncio.create_task(_run_payment_reminders())
+    return {"ok": True}
+
+
+
+
+# ===========================================================================
+# Purchase Orders & Sales Orders (commitments — no ledger posting until convert)
+# ===========================================================================
+class OrderLineInput(BaseModel):
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    account_id: str
+    tax_rate_id: Optional[str] = None
+    inventory_item_id: Optional[str] = None
+    product_id: Optional[str] = None
+
+
+class OrderInput(BaseModel):
+    contact_id: str
+    order_number: Optional[str] = ""
+    order_date: str
+    delivery_date: Optional[str] = ""
+    currency: str = "ZAR"
+    exchange_rate: float = 1.0
+    reference: Optional[str] = ""
+    status: str = "draft"  # draft/sent/cancelled
+    lines: List[OrderLineInput]
+
+
+async def _build_order(entity_id, body, prefix, coll):
+    contact = await db.contacts.find_one({"id": body.contact_id, "entity_id": entity_id})
+    if not contact:
+        raise HTTPException(status_code=400, detail="Invalid contact")
+    if not body.lines:
+        raise HTTPException(status_code=400, detail="Add at least one line")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    number = body.order_number or await _next_number(entity_id, coll, prefix)
+    return {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
+        "order_number": number, "order_date": body.order_date, "delivery_date": body.delivery_date or "",
+        "issue_date": body.order_date, "due_date": body.delivery_date or body.order_date,
+        "currency": body.currency,
+        "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0),
+        "reference": body.reference or "", "status": body.status if body.status in ("draft", "sent", "cancelled") else "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "converted_id": None, "converted_number": None, "created_at": datetime.now(timezone.utc).isoformat(),
+    }, number
+
+
+async def _list_orders(entity_id, coll, status):
+    q = {"entity_id": entity_id}
+    if status and status != "all":
+        q["status"] = status
+    orders = await coll.find(q, {"_id": 0}).to_list(3000)
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    for o in orders:
+        o["contact_name"] = contacts.get(o["contact_id"], {}).get("name", "—")
+    orders.sort(key=lambda o: (o["order_date"], o["order_number"]), reverse=True)
+    return orders
+
+
+# ---- Purchase Orders ----
+@api.get("/entities/{entity_id}/purchase-orders")
+async def list_purchase_orders(entity_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _list_orders(entity_id, db.purchase_orders, status)
+
+
+@api.get("/entities/{entity_id}/purchase-orders/{order_id}")
+async def get_purchase_order(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    o = await db.purchase_orders.find_one({"id": order_id, "entity_id": entity_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    o["contact"] = await db.contacts.find_one({"id": o["contact_id"]}, {"_id": 0})
+    return o
+
+
+@api.post("/entities/{entity_id}/purchase-orders")
+async def create_purchase_order(entity_id: str, body: OrderInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    doc, number = await _build_order(entity_id, body, "PO", db.purchase_orders)
+    await db.purchase_orders.insert_one({**doc})
+    doc.pop("_id", None)
+    await _audit(entity_id, user, "create", "purchase_orders", doc["id"], number, f"{doc['status']} · total {doc['total']}")
+    return doc
+
+
+@api.put("/entities/{entity_id}/purchase-orders/{order_id}")
+async def update_purchase_order(entity_id: str, order_id: str, body: OrderInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.purchase_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    if existing["status"] in ("billed", "cancelled"):
+        raise HTTPException(status_code=400, detail="This order can no longer be edited")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    await db.purchase_orders.update_one({"id": order_id}, {"$set": {
+        "contact_id": body.contact_id, "order_date": body.order_date, "delivery_date": body.delivery_date or "",
+        "issue_date": body.order_date, "due_date": body.delivery_date or body.order_date, "currency": body.currency,
+        "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0),
+        "reference": body.reference or "", "status": body.status, "lines": computed,
+        "subtotal": subtotal, "tax_total": tax_total, "total": total}})
+    return await db.purchase_orders.find_one({"id": order_id}, {"_id": 0})
+
+
+@api.post("/entities/{entity_id}/purchase-orders/{order_id}/status")
+async def set_purchase_order_status(entity_id: str, order_id: str, body: dict, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    new_status = body.get("status")
+    if new_status not in ("draft", "sent", "cancelled"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+    o = await db.purchase_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    await db.purchase_orders.update_one({"id": order_id}, {"$set": {"status": new_status}})
+    await _audit(entity_id, user, new_status, "purchase_orders", order_id, o["order_number"], f"PO → {new_status}")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/purchase-orders/{order_id}/convert")
+async def convert_purchase_order(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    o = await db.purchase_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    if o.get("converted_id"):
+        raise HTTPException(status_code=400, detail="This order was already converted to a bill")
+    if o["status"] == "cancelled":
+        raise HTTPException(status_code=400, detail="Cancelled orders cannot be converted")
+    line_inputs = [BillLineInput(description=l["description"], quantity=l["quantity"], unit_price=l["unit_price"],
+                                 account_id=l["account_id"], tax_rate_id=l.get("tax_rate_id")) for l in o["lines"]]
+    computed, subtotal, tax_total, total = await _compute_bill(entity_id, line_inputs)
+    number = await _next_number(entity_id, db.bills, "BILL")
+    today = datetime.now(timezone.utc).date().isoformat()
+    bill = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": o["contact_id"],
+        "bill_number": number, "issue_date": today, "due_date": _plus_days_iso(today, 30),
+        "currency": o.get("currency", "ZAR"), "exchange_rate": o.get("exchange_rate", 1.0),
+        "reference": o.get("reference", "") or f"From {o['order_number']}", "status": "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "purchase_order_id": o["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.bills.insert_one({**bill})
+    await db.purchase_orders.update_one({"id": order_id}, {"$set": {"status": "billed", "converted_id": bill["id"], "converted_number": number}})
+    await _audit(entity_id, user, "convert", "purchase_orders", order_id, o["order_number"], f"Converted → bill {number}")
+    return {"ok": True, "bill_id": bill["id"], "bill_number": number}
+
+
+@api.get("/entities/{entity_id}/purchase-orders/{order_id}/pdf")
+async def purchase_order_pdf(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    o = await db.purchase_orders.find_one({"id": order_id, "entity_id": entity_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    entity = await _fetch_entity(entity_id)
+    contact = await db.contacts.find_one({"id": o["contact_id"]}, {"_id": 0})
+    return _invoice_pdf(entity, contact, o, kind="purchase_order")
+
+
+@api.delete("/entities/{entity_id}/purchase-orders/{order_id}")
+async def delete_purchase_order(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    o = await db.purchase_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    if o.get("converted_id"):
+        raise HTTPException(status_code=400, detail="Cannot delete a converted order")
+    await db.purchase_orders.delete_one({"id": order_id})
+    return {"ok": True}
+
+
+# ---- Sales Orders ----
+@api.get("/entities/{entity_id}/sales-orders")
+async def list_sales_orders(entity_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    return await _list_orders(entity_id, db.sales_orders, status)
+
+
+@api.get("/entities/{entity_id}/sales-orders/{order_id}")
+async def get_sales_order(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    o = await db.sales_orders.find_one({"id": order_id, "entity_id": entity_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    o["contact"] = await db.contacts.find_one({"id": o["contact_id"]}, {"_id": 0})
+    return o
+
+
+@api.post("/entities/{entity_id}/sales-orders")
+async def create_sales_order(entity_id: str, body: OrderInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    doc, number = await _build_order(entity_id, body, "SO", db.sales_orders)
+    await db.sales_orders.insert_one({**doc})
+    doc.pop("_id", None)
+    await _audit(entity_id, user, "create", "sales_orders", doc["id"], number, f"{doc['status']} · total {doc['total']}")
+    return doc
+
+
+@api.put("/entities/{entity_id}/sales-orders/{order_id}")
+async def update_sales_order(entity_id: str, order_id: str, body: OrderInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = await db.sales_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    if existing["status"] in ("invoiced", "cancelled"):
+        raise HTTPException(status_code=400, detail="This order can no longer be edited")
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, [InvoiceLineInput(**l.model_dump()) for l in body.lines])
+    await db.sales_orders.update_one({"id": order_id}, {"$set": {
+        "contact_id": body.contact_id, "order_date": body.order_date, "delivery_date": body.delivery_date or "",
+        "issue_date": body.order_date, "due_date": body.delivery_date or body.order_date, "currency": body.currency,
+        "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0),
+        "reference": body.reference or "", "status": body.status, "lines": computed,
+        "subtotal": subtotal, "tax_total": tax_total, "total": total}})
+    return await db.sales_orders.find_one({"id": order_id}, {"_id": 0})
+
+
+@api.post("/entities/{entity_id}/sales-orders/{order_id}/status")
+async def set_sales_order_status(entity_id: str, order_id: str, body: dict, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    new_status = body.get("status")
+    if new_status not in ("draft", "sent", "cancelled"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+    o = await db.sales_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    await db.sales_orders.update_one({"id": order_id}, {"$set": {"status": new_status}})
+    await _audit(entity_id, user, new_status, "sales_orders", order_id, o["order_number"], f"SO → {new_status}")
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/sales-orders/{order_id}/convert")
+async def convert_sales_order(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    o = await db.sales_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    if o.get("converted_id"):
+        raise HTTPException(status_code=400, detail="This order was already converted to an invoice")
+    if o["status"] == "cancelled":
+        raise HTTPException(status_code=400, detail="Cancelled orders cannot be converted")
+    line_inputs = [InvoiceLineInput(description=l["description"], quantity=l["quantity"], unit_price=l["unit_price"],
+                                    account_id=l["account_id"], tax_rate_id=l.get("tax_rate_id")) for l in o["lines"]]
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, line_inputs)
+    number = await _next_number(entity_id, db.invoices, "INV")
+    today = datetime.now(timezone.utc).date().isoformat()
+    inv = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": o["contact_id"],
+        "invoice_number": number, "issue_date": today, "due_date": _plus_days_iso(today, 30),
+        "currency": o.get("currency", "ZAR"), "exchange_rate": o.get("exchange_rate", 1.0),
+        "reference": o.get("reference", "") or f"From {o['order_number']}", "status": "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "sales_order_id": o["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.invoices.insert_one({**inv})
+    await db.sales_orders.update_one({"id": order_id}, {"$set": {"status": "invoiced", "converted_id": inv["id"], "converted_number": number}})
+    await _audit(entity_id, user, "convert", "sales_orders", order_id, o["order_number"], f"Converted → invoice {number}")
+    return {"ok": True, "invoice_id": inv["id"], "invoice_number": number}
+
+
+@api.get("/entities/{entity_id}/sales-orders/{order_id}/pdf")
+async def sales_order_pdf(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    o = await db.sales_orders.find_one({"id": order_id, "entity_id": entity_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    entity = await _fetch_entity(entity_id)
+    contact = await db.contacts.find_one({"id": o["contact_id"]}, {"_id": 0})
+    return _invoice_pdf(entity, contact, o, kind="sales_order")
+
+
+@api.delete("/entities/{entity_id}/sales-orders/{order_id}")
+async def delete_sales_order(entity_id: str, order_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    o = await db.sales_orders.find_one({"id": order_id, "entity_id": entity_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    if o.get("converted_id"):
+        raise HTTPException(status_code=400, detail="Cannot delete a converted order")
+    await db.sales_orders.delete_one({"id": order_id})
+    return {"ok": True}
+
+
+# ===========================================================================
+# Project Tracking & Invoicing
+# ===========================================================================
+class ProjectInput(BaseModel):
+    name: str
+    code: Optional[str] = ""
+    contact_id: Optional[str] = None
+    status: str = "active"  # active/completed/archived
+    budget_amount: float = 0
+    start_date: Optional[str] = ""
+    end_date: Optional[str] = ""
+    description: Optional[str] = ""
+
+
+class TimeEntryInput(BaseModel):
+    date: str
+    description: str
+    hours: float
+    rate: float = 0
+    billable: bool = True
+
+
+class ProjectCostInput(BaseModel):
+    date: str
+    description: str
+    amount: float
+    billable: bool = True
+
+
+class ProjectInvoiceInput(BaseModel):
+    account_id: str
+    tax_rate_id: Optional[str] = None
+    issue_date: str
+    due_date: str
+
+
+async def _project_or_404(entity_id, project_id):
+    p = await db.projects.find_one({"id": project_id, "entity_id": entity_id}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return p
+
+
+@api.get("/entities/{entity_id}/projects")
+async def list_projects(entity_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    q = {"entity_id": entity_id}
+    if status and status != "all":
+        q["status"] = status
+    projects = await db.projects.find(q, {"_id": 0}).to_list(2000)
+    contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    for p in projects:
+        p["contact_name"] = contacts.get(p.get("contact_id"), {}).get("name", "—")
+        te = await db.time_entries.find({"project_id": p["id"]}, {"_id": 0}).to_list(5000)
+        costs = await db.project_costs.find({"project_id": p["id"]}, {"_id": 0}).to_list(5000)
+        p["actual_cost"] = money(sum(c["amount"] for c in costs))
+        p["billable_value"] = money(sum(t["hours"] * t["rate"] for t in te if t.get("billable")) + sum(c["amount"] for c in costs if c.get("billable")))
+    projects.sort(key=lambda p: (p["status"] != "active", p["name"].lower()))
+    return projects
+
+
+@api.post("/entities/{entity_id}/projects")
+async def create_project(entity_id: str, body: ProjectInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, **body.model_dump(),
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.projects.insert_one({**doc})
+    doc.pop("_id", None)
+    await _audit(entity_id, user, "create", "projects", doc["id"], doc["name"], f"Budget {doc['budget_amount']}")
+    return doc
+
+
+@api.put("/entities/{entity_id}/projects/{project_id}")
+async def update_project(entity_id: str, project_id: str, body: ProjectInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await _project_or_404(entity_id, project_id)
+    await db.projects.update_one({"id": project_id}, {"$set": body.model_dump()})
+    return await db.projects.find_one({"id": project_id}, {"_id": 0})
+
+
+@api.delete("/entities/{entity_id}/projects/{project_id}")
+async def delete_project(entity_id: str, project_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    await _project_or_404(entity_id, project_id)
+    await db.time_entries.delete_many({"project_id": project_id})
+    await db.project_costs.delete_many({"project_id": project_id})
+    await db.projects.delete_one({"id": project_id})
+    return {"ok": True}
+
+
+@api.get("/entities/{entity_id}/projects/{project_id}/summary")
+async def project_summary(entity_id: str, project_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    p = await _project_or_404(entity_id, project_id)
+    te = await db.time_entries.find({"project_id": project_id}, {"_id": 0}).to_list(5000)
+    costs = await db.project_costs.find({"project_id": project_id}, {"_id": 0}).to_list(5000)
+    te.sort(key=lambda t: t["date"], reverse=True)
+    costs.sort(key=lambda c: c["date"], reverse=True)
+    total_hours = sum(t["hours"] for t in te)
+    time_value = sum(t["hours"] * t["rate"] for t in te if t.get("billable"))
+    cost_total = sum(c["amount"] for c in costs)
+    billable_cost = sum(c["amount"] for c in costs if c.get("billable"))
+    unbilled_time = sum(t["hours"] * t["rate"] for t in te if t.get("billable") and not t.get("invoiced"))
+    unbilled_cost = sum(c["amount"] for c in costs if c.get("billable") and not c.get("invoiced"))
+    invoiced_time = sum(t["hours"] * t["rate"] for t in te if t.get("invoiced"))
+    invoiced_cost = sum(c["amount"] for c in costs if c.get("invoiced"))
+    actual = money(time_value + cost_total)
+    budget = money(p.get("budget_amount", 0))
+    return {
+        "project": p, "time_entries": te, "costs": costs,
+        "total_hours": money(total_hours), "time_value": money(time_value),
+        "cost_total": money(cost_total), "billable_cost": money(billable_cost),
+        "billable_value": money(time_value + billable_cost),
+        "unbilled_value": money(unbilled_time + unbilled_cost),
+        "invoiced_value": money(invoiced_time + invoiced_cost),
+        "budget": budget, "actual": actual, "variance": money(budget - actual),
+        "budget_used_pct": (round(actual / budget * 100, 1) if budget > 0 else None),
+    }
+
+
+@api.post("/entities/{entity_id}/projects/{project_id}/time")
+async def add_time_entry(entity_id: str, project_id: str, body: TimeEntryInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await _project_or_404(entity_id, project_id)
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, "project_id": project_id, **body.model_dump(),
+           "invoiced": False, "invoice_id": None, "user_name": user.get("full_name"),
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.time_entries.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/entities/{entity_id}/projects/{project_id}/time/{entry_id}")
+async def delete_time_entry(entity_id: str, project_id: str, entry_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    e = await db.time_entries.find_one({"id": entry_id, "project_id": project_id})
+    if not e:
+        raise HTTPException(status_code=404, detail="Time entry not found")
+    if e.get("invoiced"):
+        raise HTTPException(status_code=400, detail="Cannot delete an invoiced time entry")
+    await db.time_entries.delete_one({"id": entry_id})
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/projects/{project_id}/costs")
+async def add_project_cost(entity_id: str, project_id: str, body: ProjectCostInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    await _project_or_404(entity_id, project_id)
+    doc = {"id": str(uuid.uuid4()), "entity_id": entity_id, "project_id": project_id, **body.model_dump(),
+           "invoiced": False, "invoice_id": None, "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.project_costs.insert_one({**doc})
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/entities/{entity_id}/projects/{project_id}/costs/{cost_id}")
+async def delete_project_cost(entity_id: str, project_id: str, cost_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    c = await db.project_costs.find_one({"id": cost_id, "project_id": project_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Cost not found")
+    if c.get("invoiced"):
+        raise HTTPException(status_code=400, detail="Cannot delete an invoiced cost")
+    await db.project_costs.delete_one({"id": cost_id})
+    return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/projects/{project_id}/invoice")
+async def invoice_project(entity_id: str, project_id: str, body: ProjectInvoiceInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    p = await _project_or_404(entity_id, project_id)
+    if not p.get("contact_id"):
+        raise HTTPException(status_code=400, detail="Assign a client to this project before invoicing.")
+    te = await db.time_entries.find({"project_id": project_id, "billable": True, "invoiced": {"$ne": True}}, {"_id": 0}).to_list(5000)
+    costs = await db.project_costs.find({"project_id": project_id, "billable": True, "invoiced": {"$ne": True}}, {"_id": 0}).to_list(5000)
+    if not te and not costs:
+        raise HTTPException(status_code=400, detail="Nothing unbilled to invoice on this project.")
+    lines = []
+    for t in sorted(te, key=lambda x: x["date"]):
+        lines.append(InvoiceLineInput(description=f"{t['date']} — {t['description']} ({t['hours']}h)",
+                                      quantity=t["hours"], unit_price=t["rate"], account_id=body.account_id, tax_rate_id=body.tax_rate_id))
+    for c in sorted(costs, key=lambda x: x["date"]):
+        lines.append(InvoiceLineInput(description=f"{c['date']} — {c['description']}",
+                                      quantity=1, unit_price=c["amount"], account_id=body.account_id, tax_rate_id=body.tax_rate_id))
+    computed, subtotal, tax_total, total = await _compute_invoice(entity_id, lines)
+    number = await _next_number(entity_id, db.invoices, "INV")
+    inv = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": p["contact_id"],
+        "invoice_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
+        "currency": "ZAR", "exchange_rate": 1.0, "reference": f"Project: {p['name']}", "status": "draft",
+        "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
+        "amount_paid": 0.0, "journal_entry_id": None, "project_id": project_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.invoices.insert_one({**inv})
+    await db.time_entries.update_many({"project_id": project_id, "billable": True, "invoiced": {"$ne": True}},
+                                      {"$set": {"invoiced": True, "invoice_id": inv["id"]}})
+    await db.project_costs.update_many({"project_id": project_id, "billable": True, "invoiced": {"$ne": True}},
+                                       {"$set": {"invoiced": True, "invoice_id": inv["id"]}})
+    await _audit(entity_id, user, "invoice", "projects", project_id, p["name"], f"Draft invoice {number} · total {total}")
+    return {"ok": True, "invoice_id": inv["id"], "invoice_number": number, "total": total}
+
+
+# ===========================================================================
+# Prior-Year / Opening Balances Import
+# ===========================================================================
+class OpeningBalanceRow(BaseModel):
+    account_id: Optional[str] = None
+    account_code: Optional[str] = ""
+    debit: float = 0
+    credit: float = 0
+
+
+class OpeningBalancesInput(BaseModel):
+    as_of_date: str
+    rows: List[OpeningBalanceRow]
+
+
+@api.get("/entities/{entity_id}/opening-balances")
+async def get_opening_balances(entity_id: str, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    je = await db.journal_entries.find_one({"entity_id": entity_id, "source_type": "opening_balance"}, {"_id": 0})
+    return je or {}
+
+
+@api.post("/entities/{entity_id}/opening-balances")
+async def post_opening_balances(entity_id: str, body: OpeningBalancesInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "accountant")
+    accounts = await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)
+    by_id = {a["id"]: a for a in accounts}
+    by_code = {a["code"]: a for a in accounts}
+    lines, total_debit, total_credit = [], 0.0, 0.0
+    for r in body.rows:
+        acc = by_id.get(r.account_id) or by_code.get((r.account_code or "").strip())
+        if not acc:
+            continue
+        debit = money(r.debit or 0)
+        credit = money(r.credit or 0)
+        if debit == 0 and credit == 0:
+            continue
+        total_debit += debit
+        total_credit += credit
+        lines.append({"id": str(uuid.uuid4()), "account_id": acc["id"], "account_code": acc["code"],
+                      "account_name": acc["name"], "debit": debit, "credit": credit,
+                      "description": "Opening balance", "contact_id": None, "tracking_category_id": None})
+    if not lines:
+        raise HTTPException(status_code=400, detail="No valid account rows to import.")
+    diff = money(total_debit - total_credit)
+    if abs(diff) > 0.009:
+        retained = by_code.get("3000") or by_code.get("3300")
+        if not retained:
+            raise HTTPException(status_code=400, detail="Opening balances do not balance and no Retained Earnings (3000) account exists to absorb the difference.")
+        if diff > 0:
+            lines.append({"id": str(uuid.uuid4()), "account_id": retained["id"], "account_code": retained["code"],
+                          "account_name": retained["name"], "debit": 0.0, "credit": diff,
+                          "description": "Opening balance equity (auto-balance)", "contact_id": None, "tracking_category_id": None})
+            total_credit += diff
+        else:
+            lines.append({"id": str(uuid.uuid4()), "account_id": retained["id"], "account_code": retained["code"],
+                          "account_name": retained["name"], "debit": -diff, "credit": 0.0,
+                          "description": "Opening balance equity (auto-balance)", "contact_id": None, "tracking_category_id": None})
+            total_debit += -diff
+    je_total = money(max(total_debit, total_credit))
+    await db.journal_entries.delete_many({"entity_id": entity_id, "source_type": "opening_balance"})
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": body.as_of_date,
+        "reference": "OPENING", "narration": f"Opening balances as at {body.as_of_date}",
+        "source_type": "opening_balance", "source_id": None, "created_by": user["id"],
+        "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": je_total, "total_credit": je_total, "lines": lines,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one({**je})
+    await _audit(entity_id, user, "opening_balance", "journal_entries", je["id"], "OPENING", f"{len(lines)} lines · {je_total}")
+    return {"ok": True, "lines": len(lines), "total": je_total, "as_of_date": body.as_of_date}
+
+
+@api.post("/entities/{entity_id}/opening-balances/ai-extract")
+async def ai_extract_opening_balances(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
+    """Read a prior-year trial balance / financial statement PDF with Gemini and
+    map each line to this company's chart of accounts for review."""
+    await require_entity_access(user, entity_id, "accountant")
+    is_pdf = (file.content_type or "") == "application/pdf" or (file.filename or "").lower().endswith(".pdf")
+    if not is_pdf:
+        raise HTTPException(status_code=400, detail="Please upload a PDF file.")
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PDF too large (max 15MB).")
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+    tmp.write(data); tmp.flush(); tmp.close()
+    prompt = (
+        "This PDF is a trial balance or financial statement prepared by an accountant. Extract every ledger "
+        "account line and return ONLY a JSON object: {\"as_of_date\": \"YYYY-MM-DD\", \"rows\": [ {\"account_name\": string, "
+        "\"account_code\": string, \"debit\": number, \"credit\": number} ] }. Put the closing balance of each account into "
+        "debit OR credit (never both) as a positive number; use 0 for the other. Use \"\" if a code is not shown. "
+        "Amounts are plain numbers with no symbols or thousands separators.")
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+        chat = LlmChat(
+            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"ob-extract-{uuid.uuid4().hex}",
+            system_message="You extract trial-balance data from accounting PDFs and reply with strict JSON only.",
+        ).with_model("gemini", "gemini-3-flash-preview")
+        pdf_file = FileContentWithMimeType(file_path=tmp.name, mime_type="application/pdf")
+        raw = await chat.send_message(UserMessage(text=prompt, file_contents=[pdf_file]))
+    except Exception as e:
+        logger.error("AI opening-balance extract failed: %s", e)
+        raise HTTPException(status_code=502, detail="Could not read the PDF with AI. Please try again or enter balances manually.")
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except Exception:
+            pass
+    parsed = _parse_json_block(raw)
+    if not parsed:
+        raise HTTPException(status_code=422, detail="The AI could not extract a trial balance from this PDF.")
+    accounts = await db.chart_of_accounts.find({"entity_id": entity_id}, {"_id": 0}).to_list(1000)
+    by_code = {a["code"]: a for a in accounts}
+    by_name = {a["name"].lower(): a for a in accounts}
+
+    def _match(name, code):
+        code = (code or "").strip()
+        if code and code in by_code:
+            return by_code[code]
+        nm = (name or "").strip().lower()
+        if nm in by_name:
+            return by_name[nm]
+        for a in accounts:
+            if nm and (nm in a["name"].lower() or a["name"].lower() in nm):
+                return a
+        return None
+
+    def _num(v):
+        try:
+            return float(v or 0)
+        except Exception:
+            return 0.0
+
+    out_rows = []
+    for r in (parsed.get("rows") or []):
+        acc = _match(r.get("account_name"), r.get("account_code"))
+        out_rows.append({
+            "account_name": r.get("account_name") or "", "account_code": r.get("account_code") or "",
+            "debit": _num(r.get("debit")), "credit": _num(r.get("credit")),
+            "matched_account_id": (acc or {}).get("id"),
+            "matched_account_label": (f"{acc['code']} — {acc['name']}" if acc else None),
+        })
+    return {"as_of_date": _safe_iso_date(parsed.get("as_of_date")) or "", "rows": out_rows}
 
 
 # ---------------------------------------------------------------------------
@@ -3502,3 +4949,6 @@ async def on_startup():
 @app.on_event("shutdown")
 async def on_shutdown():
     client.close()
+
+
+app.include_router(api)

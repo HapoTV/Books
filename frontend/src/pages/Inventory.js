@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
-import { Plus, Trash, Package, PencilSimple, ClockCounterClockwise } from "@phosphor-icons/react";
+import { Plus, Trash, Package, PencilSimple, ClockCounterClockwise, Sliders } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -73,6 +73,7 @@ export default function Inventory() {
                     <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
                       <button onClick={() => setModal({ mode: "history", item: it })} data-testid={`history-item-${it.id}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#52525B]" title="Stock history"><ClockCounterClockwise size={15} weight="bold" /></button>
                       <button onClick={() => setModal({ mode: "receive", item: it })} data-testid={`receive-item-${it.id}`} className="p-1.5 hover:bg-[#DCFCE7] text-[#009951]" title="Receive stock"><Package size={15} weight="bold" /></button>
+                      <button onClick={() => setModal({ mode: "adjust", item: it })} data-testid={`adjust-item-${it.id}`} className="p-1.5 hover:bg-[#FEF3C7] text-[#D97706]" title="Stock adjustment / write-off"><Sliders size={15} weight="bold" /></button>
                       <button onClick={() => setModal({ mode: "edit", item: it })} data-testid={`edit-item-${it.id}`} className="p-1.5 hover:bg-[#E4E4E7] text-[#002FA7]" title="Edit"><PencilSimple size={15} weight="bold" /></button>
                       <button onClick={() => del(it)} data-testid={`delete-item-${it.id}`} className="p-1.5 hover:bg-[#FEE2E2] text-[#E11D48]" title="Delete"><Trash size={15} weight="bold" /></button>
                     </div>
@@ -86,6 +87,8 @@ export default function Inventory() {
 
       {modal && (modal.mode === "receive"
         ? <ReceiveModal entityId={activeEntityId} item={modal.item} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />
+        : modal.mode === "adjust"
+        ? <AdjustModal entityId={activeEntityId} item={modal.item} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />
         : modal.mode === "history"
         ? <MovementsModal entityId={activeEntityId} item={modal.item} onClose={() => setModal(null)} />
         : <ItemModal entityId={activeEntityId} item={modal.item} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />)}
@@ -99,7 +102,7 @@ function MovementsModal({ entityId, item, onClose }) {
   useEffect(() => {
     client.get(`/entities/${entityId}/inventory/${item.id}/movements`).then((r) => { setMoves(r.data); setLoading(false); }).catch(() => setLoading(false));
   }, [entityId, item.id]);
-  const TYPE = { opening: "border-[#A1A1AA] text-[#A1A1AA]", receipt: "border-[#009951] text-[#009951]", sale: "border-[#002FA7] text-[#002FA7]" };
+  const TYPE = { opening: "border-[#A1A1AA] text-[#A1A1AA]", receipt: "border-[#009951] text-[#009951]", sale: "border-[#002FA7] text-[#002FA7]", void_restock: "border-[#7C3AED] text-[#7C3AED]", adjustment: "border-[#D97706] text-[#D97706]" };
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
       <div className="bg-white border border-[#E4E4E7] w-full max-w-2xl fade-up max-h-[90vh] overflow-auto" onClick={(e) => e.stopPropagation()} data-testid="movements-modal">
@@ -227,3 +230,56 @@ function ReceiveModal({ entityId, item, onClose, onDone }) {
     </div>
   );
 }
+
+function AdjustModal({ entityId, item, onClose, onDone }) {
+  const [direction, setDirection] = useState("out"); // out = write-off, in = increase
+  const [qty, setQty] = useState("");
+  const [date, setDate] = useState(today());
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const absQty = Math.abs(parseFloat(qty) || 0);
+  const signed = direction === "out" ? -absQty : absQty;
+  const newQty = (item.quantity_on_hand || 0) + signed;
+  const value = absQty * (item.unit_cost || 0);
+
+  const save = async () => {
+    if (absQty <= 0) return toast.error("Enter a quantity greater than zero");
+    if (!reason.trim()) return toast.error("Enter a reason");
+    setSaving(true);
+    try {
+      await client.post(`/entities/${entityId}/inventory/${item.id}/adjust`, { quantity: signed, date, reason: reason.trim() });
+      toast.success("Stock adjusted"); onDone();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white border border-[#E4E4E7] w-full max-w-md fade-up" onClick={(e) => e.stopPropagation()} data-testid="adjust-modal">
+        <div className="px-6 py-4 border-b border-[#E4E4E7]"><h3 className="font-chivo font-bold text-lg tracking-tight">Stock Adjustment — {item.name}</h3><p className="text-xs text-[#52525B] mt-1">On hand {item.quantity_on_hand} @ avg {zar(item.unit_cost)}</p></div>
+        <div className="p-6 space-y-4">
+          <div className="flex border border-[#E4E4E7]">
+            <button data-testid="adjust-dir-out" onClick={() => setDirection("out")} className={`flex-1 px-3 py-2 text-xs font-semibold uppercase tracking-wider transition-colors duration-150 ${direction === "out" ? "bg-[#E11D48] text-white" : "text-[#52525B] hover:bg-[#F8F9FA]"}`}>Write off / Loss</button>
+            <button data-testid="adjust-dir-in" onClick={() => setDirection("in")} className={`flex-1 px-3 py-2 text-xs font-semibold uppercase tracking-wider transition-colors duration-150 ${direction === "in" ? "bg-[#009951] text-white" : "text-[#52525B] hover:bg-[#F8F9FA]"}`}>Increase / Found</button>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Quantity</label><input data-testid="adjust-qty" type="number" step="1" min="0" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein num" /></div>
+            <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Date</label><input data-testid="adjust-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
+          </div>
+          <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Reason</label><input data-testid="adjust-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Damaged in storage" className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
+          <div className="bg-[#F8F9FA] border border-[#E4E4E7] px-4 py-3 flex items-center justify-between text-sm">
+            <span className="text-[#52525B]">New on hand · GL value</span>
+            <span className="font-chivo font-bold tabular" data-testid="adjust-preview">{newQty} · {zar(value)}</span>
+          </div>
+          <p className="text-[11px] text-[#A1A1AA]">{direction === "out" ? "Posts Dr 5000 COGS / Cr 1200 Inventory." : "Posts Dr 1200 Inventory / Cr 5000 COGS."}</p>
+        </div>
+        <div className="px-6 py-4 border-t border-[#E4E4E7] flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 text-sm font-medium border border-[#E4E4E7] hover:bg-[#F8F9FA]">Cancel</button>
+          <button onClick={save} disabled={saving} data-testid="adjust-submit" className="px-4 py-2 text-sm font-semibold bg-[#002FA7] hover:bg-[#00227A] text-white disabled:opacity-50">Post Adjustment</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

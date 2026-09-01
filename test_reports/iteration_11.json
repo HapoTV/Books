@@ -1,0 +1,34 @@
+{
+  "summary": "Frontend E2E verification of Stage-11 features on Hapo Cloud Solutions (owner login). All requested flows passed: Company Details save & persist, Products CRUD (create+edit), Invoice product picker auto-fills description/unit_price/sales-account/tax and USD currency shows rate + ≈ZAR + posts to ledger (toast 'Invoice sent & posted to ledger'), Quote product picker populates line & total (R 48,492.11), Inventory Adjust write-off decreases on-hand 13→12 and value R650→R600, Reorder Report shows low-stock row and both PDF & Excel downloads succeed. Void Restocks was not exercised via UI (E1 already curl-verified).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/entities/{id}/fx-rate?currency=USD", "issue": "External Frankfurter API returned 502 during this run; manual rate entry field still functions as documented. Consider fallback to last-cached rate."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Invoice editor / Quote editor mount", "issue": "line-item and qline-item product dropdowns render before the products fetch resolves; opening the dropdown in the first ~1-2s only shows '— none —'. Not a real bug but a minor UX race — a lightweight loading placeholder ('Loading products…') would improve clarity and prevents users (and tests) from thinking no products exist.", "affected_selectors": ["[data-testid=\"line-item\"]", "[data-testid=\"qline-item\"]"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/backend_test.py"],
+  "action_items": [
+    "(Optional) Add a fallback in fx_rate endpoint so a 502 from Frankfurter falls back to last successful rate instead of surfacing an error toast.",
+    "(Optional) Show 'Loading…' inside line-item / qline-item selects while products are still fetching."
+  ],
+  "critical_code_review_comments": [
+    "InvoiceEditor.js line 46 & QuoteEditor products fetch uses `.catch(() => {})` — any 500/timeout silently yields empty products list with no user feedback.",
+    "InvoiceEditor.js changeCurrency toasts formatApiErrorDetail on any FX failure but leaves exchangeRate at previous value. If the previous currency was ZAR (rate 1) and USD live-rate fetch fails, the rate stays at 1 which would post a wrong-currency journal if the user did not manually correct it. Consider defaulting to '' and disabling Approve & Send until rate > 0 for non-ZAR currencies.",
+    "Products.js option elements contain nested spans (hydration warning in console: '<span> cannot be a child of option'). Same warning fires from InvoiceEditor line-account/line-tax. Not functional but pollutes console."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (curl-verified by E1)", "frontend": "100% of requested flows"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 (owner)",
+  "seed_data_creation": "Created TEST_Consulting_<ts> product on Hapo Cloud Solutions and modified legal_name during test — both cleaned up at end (product DELETE 200, legal_name restored to 'Hapo Cloud Solutions (Pty) Ltd').",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "InvoiceEditor & QuoteEditor need ~2-3s after mount for product/contact fetches to complete — always wait_for_timeout(3000) after wait_for_selector('[data-testid=\"line-item\"]') before reading dropdown options, otherwise tests hit a race and see only the '— none —' placeholder. Frankfurter external endpoint (fx-rate) can 502 intermittently; the invoice-rate input remains editable and the ≈ZAR helper text updates live — verify manual rate entry (18.5) still allows Approve & Send.",
+  "rca of the issue": "n/a — no functional bugs. The initial failed run was a Playwright race, not an app bug (confirmed by refetching /products endpoint returned 200 with correct list and dropdown populated after a longer wait)."
+}
