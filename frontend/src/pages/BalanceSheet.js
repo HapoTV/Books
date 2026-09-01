@@ -22,13 +22,15 @@ export default function BalanceSheet() {
       .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `balance_sheet.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
   };
 
+  const comp = data?.has_prior;
+
   return (
     <div className="p-8">
       <div className="flex items-end justify-between mb-6 flex-wrap gap-4">
         <div>
           <div className="text-xs uppercase tracking-widest text-[#A1A1AA] font-semibold">Reports</div>
           <h1 className="font-chivo font-black text-4xl tracking-tighter mt-1">Balance Sheet</h1>
-          <p className="text-[#52525B] text-sm mt-1">{activeEntity?.name}</p>
+          <p className="text-[#52525B] text-sm mt-1">{activeEntity?.name}{comp ? " · with prior-year comparison" : ""}</p>
         </div>
         <div className="flex items-end gap-2">
           <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B] block mb-1">As of date</label><input type="date" data-testid="bs-date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
@@ -47,14 +49,14 @@ export default function BalanceSheet() {
       {loading || !data ? <div className="bg-white border border-[#E4E4E7] p-10 text-center text-sm text-[#A1A1AA]">Loading…</div> : (
         <div className="grid md:grid-cols-2 gap-4">
           <div className="bg-white border border-[#E4E4E7]" data-testid="bs-assets">
-            <Section title="Assets" items={data.assets} total={data.total_assets} totalLabel="Total Assets" color="#002FA7" totalTestid="bs-total-assets" />
+            <Section title="Assets" items={data.assets} total={data.total_assets} priorTotal={data.prior_total_assets} totalLabel="Total Assets" color="#002FA7" totalTestid="bs-total-assets" comp={comp} />
           </div>
           <div className="space-y-4">
             <div className="bg-white border border-[#E4E4E7]" data-testid="bs-liabilities">
-              <Section title="Liabilities" items={data.liabilities} total={data.total_liabilities} totalLabel="Total Liabilities" color="#52525B" totalTestid="bs-total-liabilities" />
+              <Section title="Liabilities" items={data.liabilities} total={data.total_liabilities} priorTotal={data.prior_total_liabilities} totalLabel="Total Liabilities" color="#52525B" totalTestid="bs-total-liabilities" comp={comp} />
             </div>
             <div className="bg-white border border-[#E4E4E7]" data-testid="bs-equity">
-              <Section title="Equity" items={data.equity} total={data.total_equity} totalLabel="Total Equity" color="#A1A1AA" totalTestid="bs-total-equity" />
+              <Section title="Equity" items={data.equity} total={data.total_equity} priorTotal={data.prior_total_equity} totalLabel="Total Equity" color="#A1A1AA" totalTestid="bs-total-equity" comp={comp} />
             </div>
             <div className="flex items-center justify-between px-6 py-4 bg-[#09090B] text-white">
               <span className="font-chivo font-bold">Liabilities + Equity</span>
@@ -67,18 +69,33 @@ export default function BalanceSheet() {
   );
 }
 
-function Section({ title, items, total, totalLabel, color, totalTestid }) {
+function Section({ title, items, total, priorTotal, totalLabel, color, totalTestid, comp }) {
   return (
     <>
-      <div className="px-6 py-3 flex items-center gap-2 border-b border-[#F4F4F5]"><span className="w-2.5 h-2.5" style={{ background: color }} /><span className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">{title}</span></div>
+      <div className="px-6 py-3 flex items-center justify-between border-b border-[#F4F4F5]">
+        <div className="flex items-center gap-2"><span className="w-2.5 h-2.5" style={{ background: color }} /><span className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">{title}</span></div>
+        {comp && (
+          <div className="flex items-center gap-8">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] w-28 text-right">Prior Year</span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#52525B] w-28 text-right">Current</span>
+          </div>
+        )}
+      </div>
       {items.length === 0 ? <div className="px-6 py-3 text-sm text-[#A1A1AA]">No balances</div> : items.map((r) => (
         <div key={r.code} className="flex items-center justify-between px-6 py-1.5 hover:bg-[#F8F9FA]">
           <span className="text-sm"><span className="font-mono-plex text-[#A1A1AA] mr-2">{r.code}</span>{r.name}</span>
-          <span className="text-sm tabular">{zar(r.amount)}</span>
+          <div className="flex items-center gap-8">
+            {comp && <span className="text-sm tabular text-[#A1A1AA] w-28 text-right">{zar(r.prior)}</span>}
+            <span className="text-sm tabular w-28 text-right">{zar(r.amount)}</span>
+          </div>
         </div>
       ))}
       <div className="flex items-center justify-between px-6 py-3 border-t-2 border-[#002FA7] font-chivo font-bold">
-        <span className="text-sm">{totalLabel}</span><span className="text-sm tabular text-[#002FA7]" data-testid={totalTestid}>{zar(total)}</span>
+        <span className="text-sm">{totalLabel}</span>
+        <div className="flex items-center gap-8">
+          {comp && <span className="text-sm tabular text-[#A1A1AA] w-28 text-right">{zar(priorTotal)}</span>}
+          <span className="text-sm tabular text-[#002FA7] w-28 text-right" data-testid={totalTestid}>{zar(total)}</span>
+        </div>
       </div>
     </>
   );

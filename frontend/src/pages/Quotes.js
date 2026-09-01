@@ -28,7 +28,7 @@ export default function Quotes() {
   const openPdf = (q) => {
     const token = localStorage.getItem("hapo_token");
     fetch(`${API}/entities/${activeEntityId}/quotes/${q.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((b) => window.open(URL.createObjectURL(b), "_blank"));
+      .then((r) => r.blob()).then((b) => { const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `${q.quote_number}.pdf`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1500); });
   };
   const act = async (q, action, msg) => {
     try { await client.post(`/entities/${activeEntityId}/quotes/${q.id}/${action}`); toast.success(msg); load(); }

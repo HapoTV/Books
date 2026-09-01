@@ -1235,8 +1235,9 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
     ]
     if inv.get("reference"):
         meta_data.append([Paragraph("Reference", lbl_st), Paragraph(str(inv["reference"]), val_st)])
-    if inv.get("customer_po_number"):
-        meta_data.append([Paragraph("Customer PO", lbl_st), Paragraph(str(inv["customer_po_number"]), val_st)])
+    _po_val = inv.get("order_number") if is_bill else inv.get("customer_po_number")
+    if _po_val:
+        meta_data.append([Paragraph("Order Number" if is_bill else "Customer PO", lbl_st), Paragraph(str(_po_val), val_st)])
     if entity.get("tax_number"):
         meta_data.append([Paragraph("VAT Number", lbl_st), Paragraph(str(entity["tax_number"]), val_st)])
     meta_data.append([Paragraph("Currency", lbl_st), Paragraph(cur, val_st)])
@@ -1275,11 +1276,12 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
         tot_rows.append(["Balance Due", fmt(inv["total"] - inv.get("amount_paid", 0))])
     totals = Table(tot_rows, colWidths=[40 * mm, 30 * mm], hAlign="RIGHT")
     totals.setStyle(TableStyle([
-        ("FONTSIZE", (0, 0), (-1, -1), 9.5), ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+        ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (1, -1), "RIGHT"),
         ("LINEABOVE", (0, 2), (-1, 2), 1, rule), ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
         ("FONTSIZE", (0, 2), (-1, 2), 11),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
     ]))
 
     # ---- Terms / banking (left) ----
@@ -1513,6 +1515,8 @@ class BillInput(BaseModel):
     exchange_rate: float = 1.0
     reference: Optional[str] = ""
     status: str = "draft"  # draft/awaiting
+    order_number: Optional[str] = ""
+    notes: Optional[str] = ""
     lines: List[BillLineInput]
 
 
@@ -1739,6 +1743,7 @@ async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(curr
         "id": str(uuid.uuid4()), "entity_id": entity_id, "contact_id": body.contact_id,
         "bill_number": number, "issue_date": body.issue_date, "due_date": body.due_date,
         "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0), "reference": body.reference or "",
+        "order_number": body.order_number or "", "notes": body.notes or "",
         "status": body.status if body.status in ("draft", "awaiting") else "draft",
         "lines": computed, "subtotal": subtotal, "tax_total": tax_total, "total": total,
         "amount_paid": 0.0, "journal_entry_id": None, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1763,7 +1768,8 @@ async def update_bill(entity_id: str, bill_id: str, body: BillInput, user: dict 
     update = {"contact_id": body.contact_id, "issue_date": body.issue_date, "due_date": body.due_date,
               "currency": body.currency, "exchange_rate": (body.exchange_rate if body.currency != "ZAR" and body.exchange_rate > 0 else 1.0),
               "reference": body.reference or "", "lines": computed, "subtotal": subtotal,
-              "tax_total": tax_total, "total": total, "status": body.status}
+              "tax_total": tax_total, "total": total, "status": body.status,
+              "order_number": body.order_number or "", "notes": body.notes or ""}
     if body.status == "awaiting":
         update["journal_entry_id"] = await _post_bill_journal(entity_id, {**existing, **update}, user)
     await db.bills.update_one({"id": bill_id}, {"$set": update})
@@ -1876,35 +1882,66 @@ async def _net_by_account(entity_id: str, date_from: Optional[str] = None, date_
     return accounts
 
 
+async def _prior_year_map(entity_id: str):
+    """Prior-year figures come from the imported opening-balance trial balance
+    (a full prior-year TB). Returns net (debit-credit) per account code + the COA."""
+    je = await db.journal_entries.find_one({"entity_id": entity_id, "source_type": "opening_balance"}, {"_id": 0})
+    if not je:
+        return None
+    coa = {a["code"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    m = {}
+    for l in je.get("lines", []):
+        code = l.get("account_code")
+        m[code] = m.get(code, 0.0) + (l.get("debit", 0) - l.get("credit", 0))
+    return {"net": m, "coa": coa}
+
+
 async def _pl_data(entity_id: str, date_from: Optional[str], date_to: Optional[str]):
     accounts = await _net_by_account(entity_id, date_from, date_to)
-    revenue = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"])} for a in accounts if a["account_type"] == "revenue" and a["net"] != 0]
-    expense = [{"code": a["code"], "name": a["name"], "amount": money(a["net"])} for a in accounts if a["account_type"] == "expense" and a["net"] != 0]
+    py = await _prior_year_map(entity_id)
+    pnet = py["net"] if py else {}
+    coa = py["coa"] if py else {}
+    revenue = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"]), "prior": money(-pnet.get(a["code"], 0.0))} for a in accounts if a["account_type"] == "revenue" and a["net"] != 0]
+    expense = [{"code": a["code"], "name": a["name"], "amount": money(a["net"]), "prior": money(pnet.get(a["code"], 0.0))} for a in accounts if a["account_type"] == "expense" and a["net"] != 0]
     revenue.sort(key=lambda x: x["code"])
     expense.sort(key=lambda x: x["code"])
     total_rev = money(sum(r["amount"] for r in revenue))
     total_exp = money(sum(x["amount"] for x in expense))
-    return {"revenue": revenue, "expense": expense, "total_revenue": total_rev,
-            "total_expense": total_exp, "net_income": money(total_rev - total_exp)}
+    out = {"revenue": revenue, "expense": expense, "total_revenue": total_rev,
+           "total_expense": total_exp, "net_income": money(total_rev - total_exp), "has_prior": bool(py)}
+    if py:
+        pr = money(sum(-v for c, v in pnet.items() if coa.get(c, {}).get("account_type") == "revenue"))
+        pe = money(sum(v for c, v in pnet.items() if coa.get(c, {}).get("account_type") == "expense"))
+        out.update({"prior_total_revenue": pr, "prior_total_expense": pe, "prior_net_income": money(pr - pe)})
+    return out
 
 
 async def _bs_data(entity_id: str, as_of: Optional[str]):
     accounts = await _net_by_account(entity_id, None, as_of)
-    assets = [{"code": a["code"], "name": a["name"], "amount": money(a["net"])} for a in accounts if a["account_type"] == "asset" and a["net"] != 0]
-    liabilities = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"])} for a in accounts if a["account_type"] == "liability" and a["net"] != 0]
-    equity = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"])} for a in accounts if a["account_type"] == "equity" and a["net"] != 0]
+    py = await _prior_year_map(entity_id)
+    pnet = py["net"] if py else {}
+    coa = py["coa"] if py else {}
+    assets = [{"code": a["code"], "name": a["name"], "amount": money(a["net"]), "prior": money(pnet.get(a["code"], 0.0))} for a in accounts if a["account_type"] == "asset" and a["net"] != 0]
+    liabilities = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"]), "prior": money(-pnet.get(a["code"], 0.0))} for a in accounts if a["account_type"] == "liability" and a["net"] != 0]
+    equity = [{"code": a["code"], "name": a["name"], "amount": money(-a["net"]), "prior": money(-pnet.get(a["code"], 0.0))} for a in accounts if a["account_type"] == "equity" and a["net"] != 0]
     total_rev = money(sum(-a["net"] for a in accounts if a["account_type"] == "revenue"))
     total_exp = money(sum(a["net"] for a in accounts if a["account_type"] == "expense"))
     net_income = money(total_rev - total_exp)
     for lst in (assets, liabilities, equity):
         lst.sort(key=lambda x: x["code"])
-    equity_display = list(equity) + [{"code": "RE", "name": "Current Year Earnings", "amount": net_income}]
+    equity_display = list(equity) + [{"code": "RE", "name": "Current Year Earnings", "amount": net_income, "prior": 0.0}]
     total_assets = money(sum(a["amount"] for a in assets))
     total_liab = money(sum(l["amount"] for l in liabilities))
     total_equity = money(sum(e["amount"] for e in equity) + net_income)
-    return {"assets": assets, "liabilities": liabilities, "equity": equity_display,
-            "total_assets": total_assets, "total_liabilities": total_liab, "total_equity": total_equity,
-            "balanced": abs(total_assets - (total_liab + total_equity)) < 0.01}
+    out = {"assets": assets, "liabilities": liabilities, "equity": equity_display,
+           "total_assets": total_assets, "total_liabilities": total_liab, "total_equity": total_equity,
+           "balanced": abs(total_assets - (total_liab + total_equity)) < 0.01, "has_prior": bool(py)}
+    if py:
+        pa = money(sum(v for c, v in pnet.items() if coa.get(c, {}).get("account_type") == "asset"))
+        pl = money(sum(-v for c, v in pnet.items() if coa.get(c, {}).get("account_type") == "liability"))
+        pe = money(sum(-v for c, v in pnet.items() if coa.get(c, {}).get("account_type") == "equity"))
+        out.update({"prior_total_assets": pa, "prior_total_liabilities": pl, "prior_total_equity": pe})
+    return out
 
 
 @api.get("/entities/{entity_id}/reports/profit-loss")

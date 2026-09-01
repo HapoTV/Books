@@ -22,6 +22,8 @@ export default function BillEditor() {
   const [issueDate, setIssueDate] = useState(today());
   const [dueDate, setDueDate] = useState(plusDays(30));
   const [reference, setReference] = useState("");
+  const [orderNumber, setOrderNumber] = useState("");
+  const [notes, setNotes] = useState("");
   const [currency, setCurrency] = useState("ZAR");
   const [exchangeRate, setExchangeRate] = useState(1);
   const [lines, setLines] = useState([blankLine()]);
@@ -57,6 +59,7 @@ export default function BillEditor() {
     client.get(`/entities/${activeEntityId}/bills/${id}`).then((r) => {
       const b = r.data;
       setContactId(b.contact_id); setIssueDate(b.issue_date); setDueDate(b.due_date); setReference(b.reference || "");
+      setOrderNumber(b.order_number || ""); setNotes(b.notes || "");
       setCurrency(b.currency || "ZAR"); setExchangeRate(b.exchange_rate || 1);
       setLines(b.lines.map((l) => ({ key: l.id, description: l.description, quantity: l.quantity, unit_price: l.unit_price, account_id: l.account_id, tax_rate_id: l.tax_rate_id || "" })));
     });
@@ -73,6 +76,7 @@ export default function BillEditor() {
 
   const build = (status) => ({
     contact_id: contactId, issue_date: issueDate, due_date: dueDate, reference, status,
+    order_number: orderNumber.trim(), notes,
     currency, exchange_rate: parseFloat(exchangeRate) || 1,
     lines: lines.filter((l) => l.account_id && (parseFloat(l.unit_price) || 0) !== 0).map((l) => ({
       description: l.description, quantity: parseFloat(l.quantity) || 0, unit_price: parseFloat(l.unit_price) || 0,
@@ -127,6 +131,21 @@ export default function BillEditor() {
             <input data-testid="bill-rate" type="number" step="0.0001" min="0" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein num" />
           </div>
         )}
+      </div>
+
+      <div className="bg-white border border-[#E4E4E7] border-t-0 p-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div>
+          <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Our Order Number (PO)</label>
+          <input data-testid="bill-order-number" value={orderNumber} onChange={(e) => setOrderNumber(e.target.value)} placeholder="PO we issued to supplier" className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" />
+        </div>
+        <div>
+          <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Reference</label>
+          <input data-testid="bill-reference" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Optional" className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" />
+        </div>
+        <div>
+          <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Notes</label>
+          <input data-testid="bill-notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional details shown on the PDF" className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" />
+        </div>
       </div>
 
       <div className="bg-white border border-[#E4E4E7] border-t-0">

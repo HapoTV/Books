@@ -38,7 +38,7 @@ export default function Invoices() {
   const openPdf = (inv) => {
     const token = localStorage.getItem("hapo_token");
     fetch(`${API}/entities/${activeEntityId}/invoices/${inv.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((b) => window.open(URL.createObjectURL(b), "_blank"));
+      .then((r) => r.blob()).then((b) => { const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `${inv.invoice_number}.pdf`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1500); });
   };
 
   const send = async (inv) => {

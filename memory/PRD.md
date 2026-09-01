@@ -117,4 +117,7 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - Cleaned all dev/test artifacts; PO/SO/opening-balance/project data on subsidiaries reset for real data entry.
 
 
+### Stage 15 batch (2026-06) — Year-on-Year reports
+- **Year-on-Year P&L & Balance Sheet**: `_pl_data`/`_bs_data` return `prior` per line + `prior_total_*` + `has_prior`, sourced from the imported opening-balance TB (`_prior_year_map`). Frontend `ProfitLoss.js` & `BalanceSheet.js` render a "Prior Year" comparative column beside "Current" (only when `has_prior`), plus prior totals and % variance on P&L summary cards. Verified via curl + screenshot on Hapo Electronics (entity 5313db7f) which has opening balances.
+
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities). See test_credentials.md.

@@ -37,11 +37,7 @@ export default function Login() {
       {/* Left brand panel */}
       <div className="relative hidden lg:flex flex-col justify-between p-12 bg-[#002FA7] overflow-hidden">
         <img src={BG} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 mix-blend-overlay" />
-        <div className="relative flex items-center gap-3">
-          <div className="bg-white px-5 py-4 inline-flex items-center" data-testid="landing-logo-wrap">
-            <img src="/hapo-logo.webp" alt="hapo" className="h-16 w-auto object-contain" data-testid="landing-logo" />
-          </div>
-        </div>
+        <div className="relative flex items-center gap-3" data-testid="landing-brand-side" />
         <div className="relative">
           <h1 className="font-chivo font-black text-white text-5xl tracking-tighter leading-[1.05]">
             Multi-entity<br />accounting,<br />consolidated.
@@ -58,8 +54,8 @@ export default function Login() {
       {/* Right form panel */}
       <div className="flex items-center justify-center p-8 bg-[#F4F4F5]">
         <div className="w-full max-w-sm fade-up">
-          <div className="lg:hidden flex items-center mb-8">
-            <img src="/hapo-logo.webp" alt="hapo" className="h-12 w-auto object-contain" />
+          <div className="flex items-center mb-8" data-testid="landing-logo-wrap">
+            <img src="/hapo-logo.webp" alt="hapo" className="h-14 w-auto object-contain" data-testid="landing-logo" />
           </div>
 
           <h2 className="font-chivo font-black text-3xl tracking-tighter">

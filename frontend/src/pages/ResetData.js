@@ -25,6 +25,9 @@ export default function ResetData() {
 
   const isAdmin = activeEntity && ["owner", "admin"].includes(activeEntity.role);
   const toggle = (k) => setSelected((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]));
+  const allKeys = CATEGORIES.map((c) => c.key);
+  const allSelected = selected.length === allKeys.length;
+  const toggleAll = () => setSelected(allSelected ? [] : allKeys);
 
   const run = async () => {
     if (selected.length === 0) return toast.error("Select at least one category to wipe");
@@ -58,6 +61,10 @@ export default function ResetData() {
       </div>
 
       <div className="bg-white border border-[#E4E4E7] divide-y divide-[#F4F4F5]">
+        <label data-testid="reset-select-all" className="flex items-center gap-3 p-4 cursor-pointer bg-[#FAFAFA] hover:bg-[#F4F4F5] font-semibold">
+          <input type="checkbox" checked={allSelected} onChange={toggleAll} className="mt-0.5" />
+          <span className="text-sm">Wipe everything (select all) — keep only chart of accounts, tax rates, contacts, products &amp; settings</span>
+        </label>
         {CATEGORIES.map((c) => (
           <label key={c.key} data-testid={`reset-cat-${c.key}`} className="flex items-start gap-3 p-4 cursor-pointer hover:bg-[#F8F9FA]">
             <input type="checkbox" checked={selected.includes(c.key)} onChange={() => toggle(c.key)} className="mt-1" />

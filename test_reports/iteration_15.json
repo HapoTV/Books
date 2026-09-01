@@ -1,0 +1,24 @@
+{
+  "summary": "Stage-15 verified end-to-end. Backend pytest 4/4 pass (/app/backend/tests/test_stage15_pdf_bills.py): (1) GET invoice PDF returns Content-Disposition filename=\"<invoice_number>.pdf\" and PDF bytes (%PDF header). (2) GET quote PDF returns filename=\"<quote_number>.pdf\". (3) POST /bills with order_number+notes+reference persists all 3 fields, PUT updates and persists (verified via GET), bill PDF filename=\"<bill_number>.pdf\", cleaned up via DELETE. (4) reset-data rejects wrong confirm_name with 400. Frontend Playwright 5/5 pass on public URL: landing logo (data-testid=landing-logo) renders at x=1248 (right of window mid 960), blue side panel [landing-brand-side] has no logo. Invoice PDF button (invoice-pdf-INV-00013) triggers browser download named 'INV-00013.pdf' (not 'anonymous'). Quote PDF button (quote-pdf-QUO-00002) downloads 'QUO-00002.pdf'. Bill editor (/bills/new) renders bill-order-number + bill-reference + bill-notes fields and accepts input. Reset Data page: reset-select-all toggle ticks all 10 categories, untoggling clears all 10; reset-run stays disabled until a category is ticked AND exact 'Hapo Electronics' is typed in reset-confirm-name; wrong name keeps it disabled; correct name enables it. NO destructive reset executed on seeded entity.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_stage15_pdf_bills.py",
+    "/app/test_reports/pytest/stage15.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Invoices.js/Quotes.js openPdf uses fetch().then().then() without .catch — a network failure would silently fail with no user toast. Consider adding error handling for a better UX.",
+    "server.py _invoice_pdf totals TableStyle correctly left-aligns labels (col 0) and right-aligns values (col 1) with LINEABOVE only on the TOTAL row — alignment now uniform. Note: Paid/Balance-Due rows are appended after the TOTAL rule row, so visually they sit BELOW the bold total line without their own rule; this matches typical invoice layout but confirm with stakeholder if a second underline is desired above Balance Due.",
+    "Login.js still keeps landing-brand-side div in the blue panel as an empty flex container (no logo). Consider removing the empty div or repurposing it, minor cleanup only.",
+    "ResetData.js: no server-side rate limit or per-day guard on /reset-data — since it's owner/admin only and requires exact company name, this is acceptable, but consider audit-logging every reset call (categories + user) for compliance."
+  ],
+  "updated_files": ["/app/backend/tests/test_stage15_pdf_bills.py"],
+  "success_rate": {"backend": "100% (4/4 pytest)", "frontend": "100% (5/5 UI checks)"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 on Hapo Electronics",
+  "seed_data_creation": "No net-new seed data left (bill created for filename test was deleted; existing INV-00013 & QUO-00002 used read-only for PDF download).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Stage-15 bug fixes (PDF filename + totals alignment) and features (bill PO/notes, landing logo on right, reset select-all) are all working. Deferred items still to test in later stages: YoY comparative columns on P&L/Balance Sheet, AI bank auto-reconcile. Backend uses account_type (not type) field on accounts; bills endpoint requires issue_date field.",
+  "rca of the issue": "n/a — no functional bugs found; both reported bugs verified fixed."
+}
