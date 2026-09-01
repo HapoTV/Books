@@ -117,7 +117,10 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - Cleaned all dev/test artifacts; PO/SO/opening-balance/project data on subsidiaries reset for real data entry.
 
 
-### Stage 15 batch (2026-06) — Year-on-Year reports
-- **Year-on-Year P&L & Balance Sheet**: `_pl_data`/`_bs_data` return `prior` per line + `prior_total_*` + `has_prior`, sourced from the imported opening-balance TB (`_prior_year_map`). Frontend `ProfitLoss.js` & `BalanceSheet.js` render a "Prior Year" comparative column beside "Current" (only when `has_prior`), plus prior totals and % variance on P&L summary cards. Verified via curl + screenshot on Hapo Electronics (entity 5313db7f) which has opening balances.
+### Stage 16 batch ✅ (2026-06, iteration_16) — Year-on-Year reports, Auto-Reconcile, PDF totals alignment
+- **Year-on-Year P&L & Balance Sheet**: `_pl_data`/`_bs_data` return `prior` per line + `prior_total_*` + `has_prior`, sourced from the imported opening-balance TB (`_prior_year_map`). `ProfitLoss.js` & `BalanceSheet.js` render a "Prior Year" column beside "Current" (only when `has_prior`) + prior totals + % variance on P&L cards. Verified 6/6 pytest + UI.
+- **Auto-Reconcile bank statements**: `_best_bank_match` + `list_bank_transactions` now attach `suggested_match` (best amount-exact posted JE on the bank GL, ranked by reference-in-description then date proximity, excluding already-matched JEs) to each unreconciled txn. Banking list shows a one-click "Match {ref}" button (`auto-match-{id}`). Verified end-to-end.
+- **PDF totals alignment fix**: totals value column right edge now aligns with the line-items "Amount" column (added RIGHTPADDING 6 to the totals value column in `_invoice_pdf`). Visually verified on a rendered quote PDF.
+- Tech-debt notes (non-blocking, from code review): `_best_bank_match` lacks source_type tie-break; `list_bank_transactions` loads all bank-GL JEs per request (could $nin used_ids); `_prior_year_map` uses find_one (fine while opening-balance JE is idempotent-single).
 
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities). See test_credentials.md.

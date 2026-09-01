@@ -1,0 +1,24 @@
+{
+  "summary": "Stage-16 verified end-to-end. Backend pytest 6/6 pass (/app/backend/tests/test_stage16_reconcile_yoy.py). YoY reports: Hapo Electronics /reports/profit-loss and /reports/balance-sheet return has_prior=true, every revenue/expense/asset/liability/equity line item has a numeric `prior` field, and prior_total_revenue/expense/assets/liabilities/equity are present. An entity without opening balances returns has_prior=false and omits prior_total_* keys. Auto-Reconcile: Built a live scenario on a subsidiary — created bank account (or reused matching one on GL bank/cash), issued+sent an invoice, recorded a payment against that invoice into the same GL, then imported a bank txn with direction='in' and the same amount. Re-list transactions confirmed: (a) matching 'in' txn has non-null suggested_match with journal_entry_id/reference/date, (b) noise txn (amount 0.07) has suggested_match=null, (c) POST .../bank-transactions/{id}/match with the suggested journal_entry_id returns 200 and marks status=matched, (d) after matching, the same JE is NOT offered as a suggestion to a second identical unreconciled 'in' txn (used_ids exclusion works), and the matched txn itself carries suggested_match=null. Frontend: Balance Sheet page renders 3 'Prior Year' column headers (Assets / Liabilities / Equity) with numeric prior values (e.g. Bank Current Account R100,000.00 prior vs R115,541.89 current), Profit & Loss page renders a Prior Year column plus 'Prior R 0,00' captions on the Total Revenue / Total Expenses summary cards. Login flow via dumile@hapogroup.co.za works and lands on Hapo Electronics dashboard.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_stage16_reconcile_yoy.py",
+    "/app/test_reports/pytest/stage16.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "_best_bank_match ranks candidates using tuple (ref_hit, -daydiff) but does not tie-break on source_type; a single 'in' bank txn where multiple posted receipts share the exact amount and same date would pick whichever candidate iterates last with the same score — consider preferring source_type=='payment' over generic journal to avoid surprising suggestions.",
+    "list_bank_transactions loads ALL posted journal_entries whose lines touch the bank GL (to_list(20000)) on every request — for an entity with heavy history this becomes an N-per-page hot path. Consider limiting to unreconciled candidates only (skip journal entries that are already in used_ids) at the DB query level with a $nin on id.",
+    "_prior_year_map assumes the *single* opening_balance journal entry represents the full prior-year TB. If a user ever posts multiple opening_balance entries (e.g. correction), only the first document is used → prior figures silently drop the correction. Aggregate all opening_balance entries instead of find_one.",
+    "match_transaction correctly prevents duplicate matching via the `dup` check (409-ish behavior returned as 400). Nice defensive logic; consider returning 409 Conflict for that specific case for API semantic clarity."
+  ],
+  "updated_files": ["/app/backend/tests/test_stage16_reconcile_yoy.py"],
+  "success_rate": {"backend": "100% (6/6 pytest)", "frontend": "100% (BS+P&L Prior Year columns render, login+nav OK)"},
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 (owner on all 7 entities); Hapo Electronics id = 5313db7f-91dd-4479-a500-f28b287297ad",
+  "seed_data_creation": "Auto-reconcile test creates on the first eligible subsidiary: 1 test invoice (INV-*, marked sent) + 1 payment journal entry + 3 bank_transactions (2 imported 'Deposit ABC/ABC 2' matching amount + 1 'Random fee' noise 0.07). The first 'Deposit ABC' txn ends in status=matched linked to the payment JE. These persist between runs but do not affect existing seeded data; each run uses a fresh random amount to avoid collisions.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Stage-16 (Auto-Reconcile suggested_match + YoY Prior Year columns) is fully verified. Backend test file: /app/backend/tests/test_stage16_reconcile_yoy.py (uses python-dotenv to load frontend/.env for BASE_URL and hits public preview URL). Uses -o 'addopts=' to bypass xdist. Any future test that reuses the auto-reconcile fixture should keep using unique random amounts to avoid the used_ids collision path with previously matched entries.",
+  "rca of the issue": "n/a — no bugs found; both features verified working end-to-end."
+}

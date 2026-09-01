@@ -356,7 +356,21 @@ function Reconcile({ bank, entityId, onBack, canEdit }) {
                 <td className="px-4 py-2.5 text-right">
                   {canEdit && (t.status === "matched"
                     ? <button onClick={async () => { await client.post(`/entities/${entityId}/bank-transactions/${t.id}/unmatch`); toast.success("Unmatched"); load(); }} data-testid={`unmatch-${t.id}`} className="text-xs text-[#52525B] hover:text-[#E11D48] font-medium flex items-center gap-1 ml-auto"><ArrowsClockwise size={13} /> Unmatch</button>
-                    : <button onClick={() => setPanel(t)} data-testid={`reconcile-${t.id}`} className="text-xs font-semibold flex items-center gap-1 ml-auto" style={{ color: "var(--brand)" }}><LinkSimple size={13} weight="bold" /> Reconcile</button>)}
+                    : <div className="flex items-center gap-3 justify-end">
+                        {t.suggested_match && (
+                          <button
+                            onClick={async () => {
+                              try { await client.post(`/entities/${entityId}/bank-transactions/${t.id}/match`, { journal_entry_id: t.suggested_match.journal_entry_id }); toast.success(`Matched to ${t.suggested_match.reference || "ledger"}`); load(); }
+                              catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+                            }}
+                            data-testid={`auto-match-${t.id}`}
+                            title={`${t.suggested_match.date || ""} · ${t.suggested_match.narration || t.suggested_match.source_type || ""}`}
+                            className="text-xs font-semibold flex items-center gap-1 px-2 py-1 bg-[#EEF2FF] border border-[#C7D2FE] text-[#002FA7] hover:bg-[#E0E7FF]">
+                            <Sparkle size={12} weight="fill" /> Match {t.suggested_match.reference || ""}
+                          </button>
+                        )}
+                        <button onClick={() => setPanel(t)} data-testid={`reconcile-${t.id}`} className="text-xs font-semibold flex items-center gap-1" style={{ color: "var(--brand)" }}><LinkSimple size={13} weight="bold" /> Reconcile</button>
+                      </div>)}
                 </td>
               </tr>
             ))}

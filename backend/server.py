@@ -1281,7 +1281,7 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
         ("LINEABOVE", (0, 2), (-1, 2), 1, rule), ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
         ("FONTSIZE", (0, 2), (-1, 2), 11),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (1, 0), (1, -1), 6),
     ]))
 
     # ---- Terms / banking (left) ----
@@ -2446,6 +2446,41 @@ async def reset_entity_data(entity_id: str, body: ResetDataInput, user: dict = D
     return {"ok": True, "deleted": result}
 
 
+def _best_bank_match(txn, candidates, used_ids):
+    """Pick the single best ledger entry that reconciles this bank txn.
+    Requires an exact amount match; ranks by reference appearing in the
+    description, then by date proximity."""
+    desc = (txn.get("description") or "").lower()
+    amt = txn.get("amount", 0)
+    direction = txn.get("direction")
+    tdate = txn.get("date", "")
+
+    def daydiff(d):
+        try:
+            return abs((datetime.fromisoformat(d) - datetime.fromisoformat(tdate)).days)
+        except Exception:
+            return 9999
+
+    best, best_score = None, None
+    for c in candidates:
+        if c["id"] in used_ids:
+            continue
+        val = c["debit"] if direction == "in" else c["credit"]
+        if abs(val - amt) >= 0.01:
+            continue
+        ref = (c.get("reference") or "").lower()
+        ref_hit = 1 if ref and ref in desc else 0
+        dd = daydiff(c["date"])
+        score = (ref_hit, -dd)
+        if best_score is None or score > best_score:
+            best, best_score = c, score
+    if not best:
+        return None
+    return {"journal_entry_id": best["id"], "reference": best.get("reference"),
+            "date": best.get("date"), "narration": best.get("narration"),
+            "source_type": best.get("source_type")}
+
+
 @api.get("/entities/{entity_id}/bank-accounts/{bank_id}/transactions")
 async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[str] = None, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id)
@@ -2460,6 +2495,23 @@ async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[
             je_map[je["id"]] = je.get("reference")
     rules = await db.bank_rules.find({"entity_id": entity_id}, {"_id": 0}).to_list(500)
     r_accts = {a["id"]: a for a in await db.chart_of_accounts.find({"entity_id": entity_id}).to_list(1000)}
+    # ---- Auto-reconcile: build match candidates for this bank's GL account ----
+    ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
+    gl_id = ba["gl_account_id"] if ba else None
+    candidates, used_ids = [], set()
+    if gl_id:
+        used = await db.bank_transactions.find(
+            {"bank_account_id": bank_id, "matched_journal_entry_id": {"$ne": None}},
+            {"matched_journal_entry_id": 1}).to_list(20000)
+        used_ids = {u["matched_journal_entry_id"] for u in used}
+        for e in await db.journal_entries.find(
+                {"entity_id": entity_id, "status": "posted", "lines.account_id": gl_id}, {"_id": 0}).to_list(20000):
+            line = next((l for l in e["lines"] if l["account_id"] == gl_id), None)
+            if not line:
+                continue
+            candidates.append({"id": e["id"], "date": e.get("date", ""), "reference": e.get("reference"),
+                               "narration": e.get("narration"), "source_type": e.get("source_type"),
+                               "debit": line.get("debit", 0), "credit": line.get("credit", 0)})
     for t in txns:
         t["matched_reference"] = je_map.get(t.get("matched_journal_entry_id"))
         rule = _rule_suggestion(rules, t)
@@ -2470,6 +2522,9 @@ async def list_bank_transactions(entity_id: str, bank_id: str, status: Optional[
         else:
             t["suggested_account_id"] = None
             t["suggested_account_name"] = None
+        t["suggested_match"] = None
+        if t.get("status") != "matched":
+            t["suggested_match"] = _best_bank_match(t, candidates, used_ids)
     txns.sort(key=lambda t: t["date"], reverse=True)
     return txns
 
