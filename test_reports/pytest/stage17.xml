@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="8" time="44.678" timestamp="2026-09-01T09:25:09.372653+00:00" hostname="agent-env-d9fb909d-a032-4f78-ad82-13748a509770"><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestBankPdfImport" name="test_bank_pdf_parses_deterministically" time="2.514" /><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestQuickExpense" name="test_create_quick_expense_posts_balanced_je" time="0.407" /><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestAiCategorize" name="test_ai_categorize_out_returns_expense_account" time="0.259"><failure message="AssertionError: {&quot;detail&quot;:&quot;Not Found&quot;}&#10;assert 404 in (200, 201)&#10; +  where 404 = &lt;Response [404]&gt;.status_code">self = &lt;test_stage17_receipts_categorise_2fa.TestAiCategorize object at 0xfe1d2bb3aed0&gt;
+H = {'Authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI2YTk1MzI2ODI2MTcwYTU3MjE3MTRhNzYiLCJlbWFpbCI...WlsZUBoYXBvZ3JvdXAuY28uemEiLCJleHAiOjE3ODgyOTc5MDksInR5cGUiOiJhY2Nlc3MifQ.W8v3ZlcqyAfLDzazqSpxY-C1CtBfPnpxzwKk4cU0gAI'}
+cloud_bank_id = '4c703070-64fc-4f77-a32f-9d682f3e590e'
+
+    def test_ai_categorize_out_returns_expense_account(self, H, cloud_bank_id):
+&gt;       txn = self._get_or_create_bank_txn(H, HAPO_CLOUD, cloud_bank_id, "out")
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+backend/tests/test_stage17_receipts_categorise_2fa.py:159: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;test_stage17_receipts_categorise_2fa.TestAiCategorize object at 0xfe1d2bb3aed0&gt;
+H = {'Authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI2YTk1MzI2ODI2MTcwYTU3MjE3MTRhNzYiLCJlbWFpbCI...WlsZUBoYXBvZ3JvdXAuY28uemEiLCJleHAiOjE3ODgyOTc5MDksInR5cGUiOiJhY2Nlc3MifQ.W8v3ZlcqyAfLDzazqSpxY-C1CtBfPnpxzwKk4cU0gAI'}
+entity_id = 'ebf0468e-196c-4630-b16f-6ce96e987118'
+bank_id = '4c703070-64fc-4f77-a32f-9d682f3e590e', direction = 'out'
+
+    def _get_or_create_bank_txn(self, H, entity_id, bank_id, direction="out"):
+        # Try to find any existing unreconciled txn to reuse
+        r = requests.get(
+            f"{API}/entities/{entity_id}/bank-accounts/{bank_id}/transactions",
+            headers=H, timeout=60)
+        assert r.status_code == 200, r.text
+        for t in r.json():
+            if t.get("direction") == direction and t.get("status") != "matched":
+                return t
+        # Create one via import
+        imp = requests.post(
+            f"{API}/entities/{entity_id}/bank-accounts/{bank_id}/transactions/import",
+            headers=H, json={"transactions": [{
+                "date": "2026-01-05", "description": "TEST_UBER TRIP JHB",
+                "amount": 123.45, "direction": direction}]}, timeout=30)
+&gt;       assert imp.status_code in (200, 201), imp.text
+E       AssertionError: {"detail":"Not Found"}
+E       assert 404 in (200, 201)
+E        +  where 404 = &lt;Response [404]&gt;.status_code
+
+backend/tests/test_stage17_receipts_categorise_2fa.py:152: AssertionError</failure></testcase><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestReceiptScan" name="test_receipt_ai_extract_returns_structured" time="38.313" /><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestTwoFA" name="test_2fa_enable_login_wrong_code_then_disable" time="1.437" /><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestContacts" name="test_create_update_persists_new_fields" time="0.347" /><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestContacts" name="test_csv_import_creates_and_updates" time="0.512" /><testcase classname="tests.test_stage17_receipts_categorise_2fa.TestContacts" name="test_delete_blocked_when_contact_has_bills" time="0.787" /></testsuite></testsuites>

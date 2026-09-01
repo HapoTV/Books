@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf, Sparkle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import AiBillImportModal from "../components/AiBillImportModal";
+import ScanReceiptModal from "../components/ScanReceiptModal";
 
 const STATUS = ["all", "draft", "awaiting", "partial", "paid", "void"];
 
@@ -22,6 +23,9 @@ export default function Bills() {
   const [aiExtraction, setAiExtraction] = useState(null);
   const [aiFileName, setAiFileName] = useState("");
   const fileRef = useRef(null);
+  const [receiptExtraction, setReceiptExtraction] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const receiptRef = useRef(null);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
@@ -62,6 +66,24 @@ export default function Bills() {
     }
   };
 
+  const onPickReceipt = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    setAiFileName(f.name);
+    setScanning(true);
+    try {
+      const form = new FormData();
+      form.append("file", f);
+      const r = await client.post(`/entities/${activeEntityId}/receipts/ai-extract`, form, { headers: { "Content-Type": "multipart/form-data" }, timeout: 120000 });
+      setReceiptExtraction(r.data);
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not read that receipt.");
+    } finally {
+      setScanning(false);
+    }
+  };
+
   const approve = async (b) => {
     try { await client.post(`/entities/${activeEntityId}/bills/${b.id}/approve`); toast.success(`${b.bill_number} approved & posted to ledger`); load(); }
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
@@ -88,6 +110,10 @@ export default function Bills() {
         {canEdit && (
           <div className="flex items-center gap-2">
             <input ref={fileRef} type="file" accept="application/pdf" className="hidden" onChange={onPickPdf} data-testid="ai-bill-file-input" />
+            <input ref={receiptRef} type="file" accept="image/*,application/pdf" capture="environment" className="hidden" onChange={onPickReceipt} data-testid="scan-receipt-file-input" />
+            <button onClick={() => receiptRef.current?.click()} disabled={scanning} data-testid="scan-receipt-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150 disabled:opacity-50">
+              <Sparkle size={16} weight="fill" /> {scanning ? "Reading receipt…" : "Scan Receipt"}
+            </button>
             <button onClick={() => fileRef.current?.click()} disabled={extracting} data-testid="ai-import-bill-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150 disabled:opacity-50">
               <Sparkle size={16} weight="fill" /> {extracting ? "Reading PDF…" : "Import from PDF"}
             </button>
@@ -165,6 +191,19 @@ export default function Bills() {
           fileName={aiFileName}
           onClose={() => setAiExtraction(null)}
           onDone={() => { setAiExtraction(null); setStatus("draft"); load(); }}
+        />
+      )}
+      {receiptExtraction && (
+        <ScanReceiptModal
+          extraction={receiptExtraction}
+          entityId={activeEntityId}
+          suppliers={suppliers}
+          expenseAccounts={expenseAccounts}
+          payAccounts={banks}
+          taxRates={taxRates}
+          fileName={aiFileName}
+          onClose={() => setReceiptExtraction(null)}
+          onDone={() => { setReceiptExtraction(null); load(); }}
         />
       )}
     </div>

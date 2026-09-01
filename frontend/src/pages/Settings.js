@@ -1,11 +1,11 @@
 import React, { useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { entityLogoUrl, formatApiErrorDetail } from "../api";
-import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon, FloppyDisk } from "@phosphor-icons/react";
+import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon, FloppyDisk, ShieldCheck } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function Settings() {
-  const { entities, activeEntity, activeEntityId, loadEntities } = useAuth();
+  const { entities, activeEntity, activeEntityId, loadEntities, user } = useAuth();
   const canEdit = activeEntity && ["owner", "admin"].includes(activeEntity.role);
 
   return (
@@ -15,6 +15,8 @@ export default function Settings() {
         <h1 className="font-chivo font-black text-4xl tracking-tighter mt-1">Company Branding</h1>
         <p className="text-[#52525B] text-sm mt-1">Upload a logo for each business. The <b>Hapo Group</b> logo also appears on the sign-in page.</p>
       </div>
+
+      <TwoFactorSection user={user} />
 
       {!canEdit && (
         <div className="mb-4 bg-[#FEF9E7] border border-[#FDE68A] text-[#92400E] px-4 py-3 text-sm">
@@ -40,6 +42,33 @@ export default function Settings() {
           <EntityLogoCard key={e.id} entity={e} />
         ))}
       </div>
+    </div>
+  );
+}
+
+function TwoFactorSection({ user }) {
+  const [enabled, setEnabled] = useState(!!user?.twofa_enabled);
+  const [busy, setBusy] = useState(false);
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      const { data } = await client.post("/auth/2fa/toggle", { enabled: !enabled });
+      setEnabled(data.twofa_enabled);
+      toast.success(data.twofa_enabled ? "Two-factor authentication enabled" : "Two-factor authentication disabled");
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="border border-[#E4E4E7] bg-white p-6 mb-4" data-testid="twofa-section">
+      <div className="flex items-center gap-2">
+        <ShieldCheck size={18} weight="bold" className="text-[#002FA7]" />
+        <span className="font-chivo font-bold text-lg tracking-tight">Two-Factor Authentication</span>
+        <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 border ${enabled ? "border-[#009951] text-[#009951]" : "border-[#E4E4E7] text-[#A1A1AA]"}`} data-testid="twofa-status">{enabled ? "On" : "Off"}</span>
+      </div>
+      <p className="text-xs text-[#52525B] mt-1">When on, we email a 6-digit code to <b>{user?.email}</b> each time you sign in — an extra layer of security for your account.</p>
+      <button onClick={toggle} disabled={busy} data-testid="twofa-toggle" className={`mt-4 text-sm font-semibold px-4 py-2 transition-colors duration-150 disabled:opacity-50 ${enabled ? "border border-[#E4E4E7] hover:bg-[#FEE2E2] hover:text-[#E11D48]" : "bg-[#002FA7] hover:bg-[#00227A] text-white"}`}>
+        {busy ? "Saving…" : enabled ? "Turn off 2FA" : "Turn on 2FA"}
+      </button>
     </div>
   );
 }

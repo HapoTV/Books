@@ -8,7 +8,7 @@ const BG =
   "https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?crop=entropy&cs=srgb&fm=jpg&q=85&w=1600";
 
 export default function Login() {
-  const { login, register } = useAuth();
+  const { login, register, verify2fa } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState("login");
   const [email, setEmail] = useState("");
@@ -16,14 +16,40 @@ export default function Login() {
   const [fullName, setFullName] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpEmail, setOtpEmail] = useState("");
+  const [code, setCode] = useState("");
 
   const submit = async (e) => {
     e.preventDefault();
     setError("");
     setLoading(true);
     try {
-      if (mode === "login") await login(email, password);
-      else await register(email, password, fullName);
+      if (mode === "login") {
+        const res = await login(email, password);
+        if (res?.twofa_required) {
+          setOtpEmail(res.email || email);
+          setOtpStep(true);
+          setLoading(false);
+          return;
+        }
+      } else {
+        await register(email, password, fullName);
+      }
+      navigate("/dashboard");
+    } catch (err) {
+      setError(formatApiErrorDetail(err.response?.data?.detail) || err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitOtp = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      await verify2fa(otpEmail, code.trim());
       navigate("/dashboard");
     } catch (err) {
       setError(formatApiErrorDetail(err.response?.data?.detail) || err.message);
@@ -59,12 +85,36 @@ export default function Login() {
           </div>
 
           <h2 className="font-chivo font-black text-3xl tracking-tighter">
-            {mode === "login" ? "Sign in" : "Create account"}
+            {otpStep ? "Enter your code" : mode === "login" ? "Sign in" : "Create account"}
           </h2>
           <p className="text-[#52525B] text-sm mt-2">
-            {mode === "login" ? "Access the Hapo Group accounting platform." : "Register to view assigned entities."}
+            {otpStep ? `We emailed a 6-digit code to ${otpEmail}. It expires in 10 minutes.` : mode === "login" ? "Access the Hapo Group accounting platform." : "Register to view assigned entities."}
           </p>
 
+          {otpStep ? (
+            <form onSubmit={submitOtp} className="mt-8 space-y-4" data-testid="otp-form">
+              <div>
+                <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">6-digit code</label>
+                <input
+                  data-testid="otp-input"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  required
+                  inputMode="numeric"
+                  autoFocus
+                  className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-lg tracking-[0.5em] text-center focus-klein"
+                  placeholder="______"
+                />
+              </div>
+              {error && (
+                <div data-testid="auth-error" className="text-sm text-[#E11D48] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2">{error}</div>
+              )}
+              <button type="submit" disabled={loading || code.length < 6} data-testid="otp-submit-button" className="w-full bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm py-3 flex items-center justify-center gap-2 transition-colors duration-150 disabled:opacity-60">
+                {loading ? "Verifying…" : "Verify & sign in"}{!loading && <ArrowRight size={16} weight="bold" />}
+              </button>
+              <button type="button" onClick={() => { setOtpStep(false); setCode(""); setError(""); }} data-testid="otp-back" className="w-full text-sm text-[#52525B] hover:text-[#002FA7]">← Back to sign in</button>
+            </form>
+          ) : (
           <form onSubmit={submit} className="mt-8 space-y-4">
             {mode === "register" && (
               <div>
@@ -120,6 +170,7 @@ export default function Login() {
               {!loading && <ArrowRight size={16} weight="bold" />}
             </button>
           </form>
+          )}
 
           <button
             onClick={() => {
@@ -127,7 +178,7 @@ export default function Login() {
               setError("");
             }}
             data-testid="toggle-auth-mode"
-            className="mt-6 text-sm text-[#52525B] hover:text-[#002FA7] transition-colors duration-150"
+            className={`mt-6 text-sm text-[#52525B] hover:text-[#002FA7] transition-colors duration-150 ${otpStep ? "hidden" : ""}`}
           >
             {mode === "login" ? "No account? Register →" : "Already have an account? Sign in →"}
           </button>

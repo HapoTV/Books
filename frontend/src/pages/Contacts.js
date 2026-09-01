@@ -1,11 +1,31 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { formatApiErrorDetail } from "../api";
-import { Plus, PencilSimple, Trash, MagnifyingGlass, UserCircle } from "@phosphor-icons/react";
+import { Plus, PencilSimple, Trash, MagnifyingGlass, UserCircle, UploadSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const TYPES = ["all", "customer", "supplier", "both"];
-const EMPTY = { name: "", type: "customer", email: "", phone: "", billing_address: "", tax_number: "", default_currency: "ZAR" };
+const EMPTY = { name: "", type: "customer", contact_person: "", email: "", phone: "", billing_address: "", postal_address: "", tax_number: "", default_currency: "ZAR" };
+
+function parseContactsCsv(text) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return [];
+  const split = (l) => { const out = []; let cur = "", q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === "," && !q) { out.push(cur); cur = ""; } else cur += ch; } out.push(cur); return out.map((x) => x.trim().replace(/^"|"$/g, "")); };
+  const header = split(lines[0]).map((h) => h.toLowerCase().trim());
+  const idx = (names) => header.findIndex((h) => names.some((n) => h.includes(n)));
+  const ci = { name: idx(["company", "name"]), person: idx(["contact person", "contact", "person"]), email: idx(["email"]), phone: idx(["phone", "tel"]), billing: idx(["billing"]), postal: idx(["postal"]), vat: idx(["vat", "tax"]), type: idx(["type"]) };
+  const get = (c, i) => (i >= 0 ? (c[i] || "") : "");
+  const rows = [];
+  for (const line of lines.slice(1)) {
+    const c = split(line);
+    const name = get(c, ci.name).trim();
+    if (!name) continue;
+    let type = get(c, ci.type).toLowerCase().trim();
+    if (!["customer", "supplier", "both"].includes(type)) type = "customer";
+    rows.push({ name, type, contact_person: get(c, ci.person), email: get(c, ci.email), phone: get(c, ci.phone), billing_address: get(c, ci.billing), postal_address: get(c, ci.postal), tax_number: get(c, ci.vat), default_currency: "ZAR" });
+  }
+  return rows;
+}
 
 export default function Contacts() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -14,6 +34,7 @@ export default function Contacts() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
+  const csvRef = useRef(null);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
@@ -23,6 +44,19 @@ export default function Contacts() {
     client.get(`/entities/${activeEntityId}/contacts`).then((r) => { setContacts(r.data); setLoading(false); });
   };
   useEffect(load, [activeEntityId]);
+
+  const onCsv = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    const rows = parseContactsCsv(await f.text());
+    if (!rows.length) return toast.error("No contacts found. CSV needs a header row with a Company Name column.");
+    try {
+      const { data } = await client.post(`/entities/${activeEntityId}/contacts/import`, { contacts: rows });
+      toast.success(`Imported ${data.created} new, updated ${data.updated}`);
+      load();
+    } catch (err) { toast.error(formatApiErrorDetail(err.response?.data?.detail)); }
+  };
 
   const filtered = useMemo(() => contacts.filter((c) => {
     const s = search.toLowerCase();
@@ -55,9 +89,15 @@ export default function Contacts() {
           <p className="text-[#52525B] text-sm mt-1">{contacts.length} contacts · {activeEntity?.name}</p>
         </div>
         {canEdit && (
-          <button onClick={() => setModal({ mode: "create", data: EMPTY })} data-testid="add-contact-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
-            <Plus size={16} weight="bold" /> Add Contact
-          </button>
+          <div className="flex items-center gap-2">
+            <input ref={csvRef} type="file" accept=".csv,text/csv" className="hidden" onChange={onCsv} data-testid="contact-csv-input" />
+            <button onClick={() => csvRef.current?.click()} data-testid="import-contacts-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] transition-colors duration-150">
+              <UploadSimple size={16} weight="bold" /> Import CSV
+            </button>
+            <button onClick={() => setModal({ mode: "create", data: EMPTY })} data-testid="add-contact-button" className="flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white transition-colors duration-150">
+              <Plus size={16} weight="bold" /> Add Contact
+            </button>
+          </div>
         )}
       </div>
 
@@ -77,17 +117,18 @@ export default function Contacts() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-[#E4E4E7]">
-              {["Name", "Type", "Email", "Phone", "Tax No.", ""].map((h, i) => (
-                <th key={i} className={`px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left ${i === 5 ? "text-right" : ""}`}>{h}</th>
+              {["Company", "Contact Person", "Type", "Email", "Phone", "VAT No.", ""].map((h, i) => (
+                <th key={i} className={`px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] text-left ${i === 6 ? "text-right" : ""}`}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {loading ? <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-[#A1A1AA]">Loading…</td></tr>
-            : filtered.length === 0 ? <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-[#A1A1AA]">No contacts yet.</td></tr>
+            {loading ? <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-[#A1A1AA]">Loading…</td></tr>
+            : filtered.length === 0 ? <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-[#A1A1AA]">No contacts yet.</td></tr>
             : filtered.map((c) => (
               <tr key={c.id} data-testid={`contact-row-${c.id}`} className="border-b border-[#F4F4F5] hover:bg-[#F8F9FA] transition-colors duration-150 group">
                 <td className="px-4 py-2.5 text-sm font-medium flex items-center gap-2"><UserCircle size={18} className="text-[#A1A1AA]" weight="fill" />{c.name}</td>
+                <td className="px-4 py-2.5 text-sm text-[#52525B]">{c.contact_person || "—"}</td>
                 <td className="px-4 py-2.5"><span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 border border-[#E4E4E7] text-[#52525B] capitalize">{c.type}</span></td>
                 <td className="px-4 py-2.5 text-sm text-[#52525B]">{c.email || "—"}</td>
                 <td className="px-4 py-2.5 text-sm text-[#52525B]">{c.phone || "—"}</td>
@@ -119,18 +160,22 @@ function ContactModal({ modal, onClose, onSave }) {
       <div className="bg-white border border-[#E4E4E7] w-full max-w-md fade-up" onClick={(e) => e.stopPropagation()} data-testid="contact-modal">
         <div className="px-6 py-4 border-b border-[#E4E4E7]"><h3 className="font-chivo font-bold text-lg tracking-tight">{modal.mode === "edit" ? "Edit Contact" : "New Contact"}</h3></div>
         <div className="p-6 space-y-4">
-          <Field label="Name"><input data-testid="contact-name-input" value={form.name} onChange={(e) => set("name", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
+          <Field label="Company Name"><input data-testid="contact-name-input" value={form.name} onChange={(e) => set("name", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
           <div className="grid grid-cols-2 gap-3">
+            <Field label="Contact Person"><input data-testid="contact-person-input" value={form.contact_person} onChange={(e) => set("contact_person", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
             <Field label="Type">
               <select data-testid="contact-type-select" value={form.type} onChange={(e) => set("type", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein capitalize">
                 {["customer", "supplier", "both"].map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Email"><input data-testid="contact-email-input" value={form.email} onChange={(e) => set("email", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
             <Field label="Phone"><input data-testid="contact-phone-input" value={form.phone} onChange={(e) => set("phone", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
           </div>
-          <Field label="Email"><input data-testid="contact-email-input" value={form.email} onChange={(e) => set("email", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
           <Field label="Billing Address"><textarea data-testid="contact-address-input" value={form.billing_address} onChange={(e) => set("billing_address", e.target.value)} rows={2} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
-          <Field label="Tax Number"><input data-testid="contact-tax-input" value={form.tax_number} onChange={(e) => set("tax_number", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein font-mono-plex" /></Field>
+          <Field label="Postal Address"><textarea data-testid="contact-postal-input" value={form.postal_address} onChange={(e) => set("postal_address", e.target.value)} rows={2} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></Field>
+          <Field label="VAT Number"><input data-testid="contact-tax-input" value={form.tax_number} onChange={(e) => set("tax_number", e.target.value)} className="w-full px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein font-mono-plex" /></Field>
         </div>
         <div className="px-6 py-4 border-t border-[#E4E4E7] flex justify-end gap-2">
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium border border-[#E4E4E7] hover:bg-[#F8F9FA] transition-colors duration-150">Cancel</button>

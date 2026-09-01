@@ -38,6 +38,15 @@ export function AuthProvider({ children }) {
 
   const login = async (email, password) => {
     const { data } = await client.post("/auth/login", { email, password });
+    if (data.twofa_required) return { twofa_required: true, email: data.email };
+    if (data.access_token) localStorage.setItem("hapo_token", data.access_token);
+    setUser(data);
+    await loadEntities();
+    return { twofa_required: false };
+  };
+
+  const verify2fa = async (email, code) => {
+    const { data } = await client.post("/auth/2fa/verify", { email, code });
     if (data.access_token) localStorage.setItem("hapo_token", data.access_token);
     setUser(data);
     await loadEntities();
@@ -73,7 +82,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, entities, activeEntity, activeEntityId, login, register, logout, switchEntity, loadEntities }}
+      value={{ user, entities, activeEntity, activeEntityId, login, register, verify2fa, logout, switchEntity, loadEntities }}
     >
       {children}
     </AuthContext.Provider>

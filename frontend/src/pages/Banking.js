@@ -432,6 +432,16 @@ function ReconcilePanel({ txn, entityId, glAccounts, onClose, onDone }) {
     try { await client.post(`/entities/${entityId}/bank-transactions/${txn.id}/categorize`, { account_id: account, description: desc }); toast.success("Categorised & posted to ledger"); onDone(); }
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
   };
+  const [aiBusy, setAiBusy] = useState(false);
+  const aiSuggest = async () => {
+    setAiBusy(true);
+    try {
+      const { data } = await client.post(`/entities/${entityId}/bank-transactions/${txn.id}/ai-categorize`);
+      setAccount(data.account_id);
+      toast.success(`AI suggests ${data.label}`);
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+    finally { setAiBusy(false); }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
@@ -461,10 +471,15 @@ function ReconcilePanel({ txn, entityId, glAccounts, onClose, onDone }) {
                 </div>
               )}
               <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Category account</label>
-                <select data-testid="categorize-account" value={account} onChange={(e) => setAccount(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein">
-                  <option value="">Select account…</option>
-                  {glAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}
-                </select>
+                <div className="flex items-center gap-2 mt-1">
+                  <select data-testid="categorize-account" value={account} onChange={(e) => setAccount(e.target.value)} className="flex-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein">
+                    <option value="">Select account…</option>
+                    {glAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}
+                  </select>
+                  <button onClick={aiSuggest} disabled={aiBusy} data-testid="ai-categorize-btn" className="shrink-0 flex items-center gap-1 text-xs font-semibold px-3 py-2 border border-[#002FA7] text-[#002FA7] hover:bg-[#EEF2FF] disabled:opacity-50">
+                    <Sparkle size={13} weight="fill" /> {aiBusy ? "Thinking…" : "AI suggest"}
+                  </button>
+                </div>
               </div>
               <div><label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Description</label><input data-testid="categorize-desc" value={desc} onChange={(e) => setDesc(e.target.value)} className="w-full mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
               <button onClick={categorize} data-testid="categorize-submit" className="w-full text-sm font-semibold text-white py-2.5" style={{ background: "var(--brand)" }}>Create entry & reconcile</button>

@@ -123,4 +123,11 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **PDF totals alignment fix**: totals value column right edge now aligns with the line-items "Amount" column (added RIGHTPADDING 6 to the totals value column in `_invoice_pdf`). Visually verified on a rendered quote PDF.
 - Tech-debt notes (non-blocking, from code review): `_best_bank_match` lacks source_type tie-break; `list_bank_transactions` loads all bank-GL JEs per request (could $nin used_ids); `_prior_year_map` uses find_one (fine while opening-balance JE is idempotent-single).
 
-- dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities). See test_credentials.md.
+### Stage 17 batch ✅ (2026-06, iteration_17) — receipts, smart categorise, 2FA, contacts, bank PDF P0 fix
+- **P0 Bank statement PDF fix**: replaced the slow/failing Gemini reader with a deterministic pymupdf column parser (`_parse_bank_pdf_text`) that assigns each right-aligned amount to Payments(out)/Deposits(in)/Bank-fees(out)/Balance by nearest header right-edge. `_run_bank_extract` tries it first, Gemini fallback only for scanned PDFs. Verified on the real Standard Bank 6-month statement: 450 txns, in R995,552.15 / out R932,899.14 (exact), descriptions populated. Fixes both "won't read PDF" and "all money in". pymupdf added to requirements.
+- **Receipt scanning**: `POST /entities/{id}/receipts/ai-extract` (image or PDF via Gemini) + `_suggest_expense_account`. `ScanReceiptModal` on Bills page ("Scan Receipt" button, camera capture) → choose **Quick Expense** (`POST /entities/{id}/expenses` → balanced JE Dr expense+VAT / Cr bank) or **Draft Bill**.
+- **Smart Categorise**: `POST /entities/{id}/bank-transactions/{txn_id}/ai-categorize` (Gemini picks best expense/income account). "AI suggest" button in the reconcile Categorise tab.
+- **Two-Factor Auth (email OTP)**: per-user `twofa_enabled`; login returns `{twofa_required}` and emails a 6-digit code (sha256-hashed in `otp_codes`, 10-min expiry, max 5 attempts). `POST /auth/2fa/verify` completes login; `POST /auth/2fa/toggle`. Login OTP step + Settings toggle (TwoFactorSection).
+- **Contacts**: added `contact_person` + `postal_address` (name = Company Name; VAT = tax_number); CSV import (`POST /entities/{id}/contacts/import` + client `parseContactsCsv` + "Import CSV" button); delete now blocks with a clear message when linked to invoices OR bills.
+
+- dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities) — 2FA DISABLED. See test_credentials.md.

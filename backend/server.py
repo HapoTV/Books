@@ -14,6 +14,8 @@ import calendar
 import logging
 import json
 import re
+import secrets
+import hashlib
 import tempfile
 from datetime import datetime, timezone, date, timedelta
 from typing import List, Optional
@@ -66,6 +68,15 @@ class RegisterInput(BaseModel):
 class LoginInput(BaseModel):
     email: EmailStr
     password: str
+
+
+class TwoFAVerifyInput(BaseModel):
+    email: EmailStr
+    code: str
+
+
+class TwoFAToggleInput(BaseModel):
+    enabled: bool
 
 
 class AccountInput(BaseModel):
@@ -150,6 +161,25 @@ async def register(body: RegisterInput, response: Response):
     return {"id": uid, "email": email, "full_name": body.full_name, "access_token": access}
 
 
+async def _issue_login_otp(email: str):
+    code = f"{secrets.randbelow(1000000):06d}"
+    code_hash = hashlib.sha256(code.encode()).hexdigest()
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    await db.otp_codes.delete_many({"email": email})
+    await db.otp_codes.insert_one({"email": email, "code_hash": code_hash, "expires_at": expires,
+                                   "attempts": 0, "created_at": datetime.now(timezone.utc).isoformat()})
+    html = f"""<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px">
+      <h2 style="color:#002FA7;margin:0 0 8px">Your login code</h2>
+      <p style="color:#3f3f46;font-size:14px">Use this code to finish signing in to the Hapo Group accounting platform. It expires in 10 minutes.</p>
+      <div style="font-size:34px;font-weight:800;letter-spacing:8px;color:#09090B;background:#F4F4F5;padding:16px;text-align:center;border-radius:6px;margin:16px 0">{code}</div>
+      <p style="color:#a1a1aa;font-size:12px">If you didn't try to sign in, you can ignore this email and your account stays secure.</p>
+    </div>"""
+    try:
+        await send_email(to=email, subject="Your Hapo Group login code", html=html)
+    except Exception as e:
+        logger.error("OTP email send failed for %s: %s", email, e)
+
+
 @api.post("/auth/login")
 async def login(body: LoginInput, response: Response):
     email = body.email.lower().strip()
@@ -157,9 +187,41 @@ async def login(body: LoginInput, response: Response):
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     uid = str(user["_id"])
+    if user.get("twofa_enabled"):
+        await _issue_login_otp(email)
+        return {"twofa_required": True, "email": email}
     access, refresh = create_access_token(uid, email), create_refresh_token(uid)
     set_auth_cookies(response, access, refresh)
     return {"id": uid, "email": email, "full_name": user.get("full_name"), "access_token": access}
+
+
+@api.post("/auth/2fa/verify")
+async def verify_2fa(body: TwoFAVerifyInput, response: Response):
+    email = body.email.lower().strip()
+    rec = await db.otp_codes.find_one({"email": email})
+    if not rec:
+        raise HTTPException(status_code=400, detail="No code was requested. Please sign in again.")
+    if datetime.now(timezone.utc) > datetime.fromisoformat(rec["expires_at"]):
+        await db.otp_codes.delete_many({"email": email})
+        raise HTTPException(status_code=400, detail="That code has expired. Please sign in again.")
+    if rec.get("attempts", 0) >= 5:
+        await db.otp_codes.delete_many({"email": email})
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please sign in again.")
+    if hashlib.sha256(body.code.strip().encode()).hexdigest() != rec["code_hash"]:
+        await db.otp_codes.update_one({"email": email}, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=401, detail="Incorrect code. Please try again.")
+    await db.otp_codes.delete_many({"email": email})
+    user = await db.users.find_one({"email": email})
+    uid = str(user["_id"])
+    access, refresh = create_access_token(uid, email), create_refresh_token(uid)
+    set_auth_cookies(response, access, refresh)
+    return {"id": uid, "email": email, "full_name": user.get("full_name"), "access_token": access}
+
+
+@api.post("/auth/2fa/toggle")
+async def toggle_2fa(body: TwoFAToggleInput, user: dict = Depends(current_user)):
+    await db.users.update_one({"_id": ObjectId(user["id"])}, {"$set": {"twofa_enabled": bool(body.enabled)}})
+    return {"twofa_enabled": bool(body.enabled)}
 
 
 @api.post("/auth/logout")
@@ -721,13 +783,19 @@ def _pdf_response(title, subtitle, headers, rows, filename="export", entity=None
 # ===========================================================================
 
 class ContactInput(BaseModel):
-    name: str
+    name: str  # company name (primary)
     type: str = "customer"  # customer/supplier/both
+    contact_person: Optional[str] = ""
     email: Optional[str] = ""
     phone: Optional[str] = ""
     billing_address: Optional[str] = ""
+    postal_address: Optional[str] = ""
     tax_number: Optional[str] = ""
     default_currency: str = "ZAR"
+
+
+class ContactImportInput(BaseModel):
+    contacts: List[ContactInput]
 
 
 class InvoiceLineInput(BaseModel):
@@ -845,13 +913,36 @@ async def update_contact(entity_id: str, contact_id: str, body: ContactInput, us
 @api.delete("/entities/{entity_id}/contacts/{contact_id}")
 async def delete_contact(entity_id: str, contact_id: str, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "accountant")
-    used = await db.invoices.find_one({"entity_id": entity_id, "contact_id": contact_id})
-    if used:
-        raise HTTPException(status_code=400, detail="Cannot delete a contact with invoices")
+    if await db.invoices.find_one({"entity_id": entity_id, "contact_id": contact_id}):
+        raise HTTPException(status_code=400, detail="Cannot delete a contact linked to invoices. Void or reassign them first.")
+    if await db.bills.find_one({"entity_id": entity_id, "contact_id": contact_id}):
+        raise HTTPException(status_code=400, detail="Cannot delete a contact linked to bills. Void or reassign them first.")
     r = await db.contacts.delete_one({"id": contact_id, "entity_id": entity_id})
     if r.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Contact not found")
+    await _audit(entity_id, user, "delete", "contacts", contact_id, "Contact", "Deleted contact")
     return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/contacts/import")
+async def import_contacts(entity_id: str, body: ContactImportInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    existing = {c["name"].strip().lower(): c for c in await db.contacts.find({"entity_id": entity_id}).to_list(5000)}
+    created, updated = 0, 0
+    for c in body.contacts:
+        if not (c.name or "").strip():
+            continue
+        key = c.name.strip().lower()
+        data = c.model_dump()
+        if key in existing:
+            await db.contacts.update_one({"id": existing[key]["id"], "entity_id": entity_id}, {"$set": data})
+            updated += 1
+        else:
+            await db.contacts.insert_one({"id": str(uuid.uuid4()), "entity_id": entity_id, **data,
+                                          "created_at": datetime.now(timezone.utc).isoformat()})
+            created += 1
+    await _audit(entity_id, user, "import", "contacts", entity_id, "Contacts", f"Imported {created} new, {updated} updated")
+    return {"created": created, "updated": updated}
 
 
 # ------------------------- Invoices -------------------------
@@ -1729,6 +1820,138 @@ async def ai_extract_bill(entity_id: str, file: UploadFile = File(...), user: di
     }
 
 
+_RECEIPT_MIMES = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf"}
+
+
+class ExpenseInput(BaseModel):
+    date: str
+    supplier_name: Optional[str] = ""
+    expense_account_id: str
+    payment_account_id: str  # bank/cash GL account
+    amount: float  # gross (incl. VAT)
+    tax_percent: float = 0
+    description: Optional[str] = ""
+
+
+async def _suggest_expense_account(entity_id: str, text: str):
+    accts = await db.chart_of_accounts.find(
+        {"entity_id": entity_id, "account_type": "expense"}, {"_id": 0}).to_list(1000)
+    t = (text or "").lower()
+    for a in accts:
+        toks = [w for w in re.split(r"[^a-z]+", a["name"].lower()) if len(w) > 3]
+        if any(tok in t for tok in toks):
+            return a
+    return next((a for a in accts if a["code"] == "6100"), accts[0] if accts else None)
+
+
+@api.post("/entities/{entity_id}/receipts/ai-extract")
+async def ai_extract_receipt(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
+    """Read a photographed or scanned retail receipt (image or PDF) with Gemini
+    and return structured fields plus a suggested expense account. The user
+    then chooses to save it as a DRAFT bill or record it as a quick expense."""
+    await require_entity_access(user, entity_id, "bookkeeper")
+    ct = (file.content_type or "").lower()
+    fn = (file.filename or "").lower()
+    if ct not in _RECEIPT_MIMES and not fn.endswith((".pdf", ".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")):
+        raise HTTPException(status_code=400, detail="Please upload a photo (JPG/PNG/HEIC) or PDF of the receipt.")
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 15MB).")
+    if ct not in _RECEIPT_MIMES:
+        ct = "application/pdf" if fn.endswith(".pdf") else "image/jpeg"
+    suffix = ".pdf" if ct == "application/pdf" else "." + ct.split("/")[-1]
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    tmp.write(data); tmp.flush(); tmp.close()
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+        chat = LlmChat(
+            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"receipt-{uuid.uuid4().hex}",
+            system_message="You extract structured data from retail receipts and reply with strict JSON only.",
+        ).with_model("gemini", "gemini-3-flash-preview")
+        rf = FileContentWithMimeType(file_path=tmp.name, mime_type=ct)
+        raw = await chat.send_message(UserMessage(text=_AI_EXTRACT_PROMPT, file_contents=[rf]))
+    except Exception as e:
+        logger.error("AI receipt extract failed: %s", e)
+        raise HTTPException(status_code=502, detail="Could not read the receipt with AI. Please try again or enter it manually.")
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except Exception:
+            pass
+    parsed = _parse_json_block(raw)
+    if not parsed:
+        raise HTTPException(status_code=422, detail="The AI could not read this receipt.")
+
+    def _num(v):
+        try:
+            return float(v or 0)
+        except Exception:
+            return 0.0
+    name = (parsed.get("supplier_name") or "").strip()
+    lines = []
+    for li in (parsed.get("line_items") or []):
+        lines.append({"description": str(li.get("description") or "Item"),
+                      "quantity": _num(li.get("quantity")) or 1, "unit_price": _num(li.get("unit_price")),
+                      "tax_percent": _num(li.get("tax_percent"))})
+    desc_text = name + " " + " ".join(li["description"] for li in lines)
+    sugg = await _suggest_expense_account(entity_id, desc_text)
+    match = None
+    if name:
+        match = await db.contacts.find_one(
+            {"entity_id": entity_id, "type": {"$in": ["supplier", "both"]},
+             "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}, {"_id": 0})
+    cur = (parsed.get("currency") or "ZAR").upper()
+    if cur not in ("ZAR", "USD", "EUR", "GBP"):
+        cur = "ZAR"
+    issue = _safe_iso_date(parsed.get("issue_date"))
+    return {
+        "supplier_name": name, "supplier_tax_number": parsed.get("supplier_tax_number") or "",
+        "matched_contact_id": (match or {}).get("id"), "matched_contact_name": (match or {}).get("name"),
+        "invoice_number": str(parsed.get("invoice_number") or ""),
+        "issue_date": issue, "due_date": _safe_iso_date(parsed.get("due_date")) or issue,
+        "currency": cur, "lines": lines or [{"description": name or "Receipt", "quantity": 1, "unit_price": _num(parsed.get("total")), "tax_percent": 0}],
+        "subtotal": _num(parsed.get("subtotal")), "tax_total": _num(parsed.get("tax_total")), "total": _num(parsed.get("total")),
+        "suggested_expense_account_id": (sugg or {}).get("id"),
+        "suggested_expense_account_name": f"{sugg['code']} — {sugg['name']}" if sugg else None,
+    }
+
+
+@api.post("/entities/{entity_id}/expenses")
+async def create_expense(entity_id: str, body: ExpenseInput, user: dict = Depends(current_user)):
+    """Record a quick expense from a receipt as one posted journal entry:
+    Dr expense (net) + Dr VAT input (if any), Cr the chosen bank/cash account."""
+    await require_entity_access(user, entity_id, "bookkeeper")
+    exp = await db.chart_of_accounts.find_one({"id": body.expense_account_id, "entity_id": entity_id})
+    pay = await db.chart_of_accounts.find_one({"id": body.payment_account_id, "entity_id": entity_id})
+    if not exp or not pay:
+        raise HTTPException(status_code=400, detail="Pick a valid expense account and a payment (bank/cash) account.")
+    gross = money(body.amount)
+    if gross <= 0:
+        raise HTTPException(status_code=400, detail="Enter an amount greater than zero.")
+    vat_acct = await _account_by_code(entity_id, "1400") if (body.tax_percent and body.tax_percent > 0) else None
+    if vat_acct:
+        net = money(gross / (1 + body.tax_percent / 100))
+        vat = money(gross - net)
+        rows = [(exp, net, 0.0), (vat_acct, vat, 0.0), (pay, 0.0, gross)]
+    else:
+        rows = [(exp, gross, 0.0), (pay, 0.0, gross)]
+    desc = (body.description or body.supplier_name or "Expense").strip()
+    je = {
+        "id": str(uuid.uuid4()), "entity_id": entity_id, "date": _safe_iso_date(body.date) or date.today().isoformat(),
+        "reference": await _next_number(entity_id, db.journal_entries, "EXP"),
+        "narration": desc, "source_type": "expense", "source_id": None,
+        "created_by": user["id"], "created_by_name": user.get("full_name"), "status": "posted",
+        "total_debit": money(sum(r[1] for r in rows)), "total_credit": money(sum(r[2] for r in rows)),
+        "lines": [{"id": str(uuid.uuid4()), "account_id": a["id"], "account_code": a["code"], "account_name": a["name"],
+                   "debit": money(d), "credit": money(c), "description": desc, "contact_id": None, "tracking_category_id": None}
+                  for (a, d, c) in rows],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.journal_entries.insert_one(je)
+    await _audit(entity_id, user, "create", "journal_entries", je["id"], je["reference"], f"Expense {desc} {gross}")
+    return {"ok": True, "journal_entry_id": je["id"], "reference": je["reference"]}
+
+
 @api.post("/entities/{entity_id}/bills")
 async def create_bill(entity_id: str, body: BillInput, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "bookkeeper")
@@ -2301,6 +2524,130 @@ async def delete_bank_batch(entity_id: str, bank_id: str, batch_id: str, user: d
     return {"ok": True, "deleted": deleted.deleted_count, "entries_removed": je_removed.deleted_count}
 
 
+_BANK_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+                "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_BANK_DATE_RE = re.compile(r"^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2,4})$")
+
+
+def _bank_iso_date(tok: str):
+    m = _BANK_DATE_RE.match((tok or "").strip())
+    if m:
+        d, mon, y = m.groups()
+        mo = _BANK_MONTHS.get(mon.lower())
+        if mo:
+            y = "20" + y if len(y) == 2 else y
+            return f"{y}-{mo:02d}-{int(d):02d}"
+    return _safe_iso_date(tok)
+
+
+def _bank_num(s: str):
+    try:
+        return float((s or "").replace(",", "").replace(" ", "").replace("R", ""))
+    except Exception:
+        return None
+
+
+# Header synonyms → column kind (money-out / money-in / running balance)
+_HDR_OUT = {"payments", "payment", "debits", "debit", "withdrawals", "fees", "fee"}
+_HDR_IN = {"deposits", "deposit", "credits", "credit"}
+_HDR_BAL = {"balance"}
+
+
+def _parse_bank_pdf_text(pdf_bytes: bytes):
+    """Deterministically parse a *text-based* bank statement PDF by column
+    x-position. Money values are right-aligned, so each numeric token is
+    assigned to the column whose header right-edge is closest to it. Returns
+    [] when the PDF has no extractable text (scanned) or no recognizable
+    column headers, so the caller can fall back to the AI reader."""
+    import pymupdf
+
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+    tmp.write(pdf_bytes); tmp.flush(); tmp.close()
+    rows = []
+    try:
+        doc = pymupdf.open(tmp.name)
+        anchors = None  # {"out":[x1..], "in":[x1..], "balance":[x1..], "desc_x0":float}
+        for page in doc:
+            words = page.get_text("words")
+            # group words into visual rows by y-centre
+            lines = {}
+            for w in words:
+                yc = round((w[1] + w[3]) / 2)
+                placed = False
+                for k in list(lines.keys()):
+                    if abs(k - yc) <= 3:
+                        lines[k].append(w); placed = True; break
+                if not placed:
+                    lines[yc] = [w]
+            ordered = [sorted(lines[k], key=lambda w: w[0]) for k in sorted(lines.keys())]
+            # (re)detect the header row on this page: the single line containing
+            # 'balance' plus a money-in/out header (avoids matching keywords that
+            # appear inside transaction descriptions, e.g. "IMMEDIATE PAYMENT").
+            for ws in ordered:
+                low = {w[4].lower().strip() for w in ws}
+                if "balance" in low and (low & _HDR_IN) and (low & _HDR_OUT):
+                    det = {"out": [], "in": [], "balance": [], "date_x0": None, "desc_x0": None}
+                    for w in ws:
+                        lw = w[4].lower().strip()
+                        if lw in _HDR_OUT:
+                            det["out"].append(w[2])
+                        elif lw in _HDR_IN:
+                            det["in"].append(w[2])
+                        elif lw in _HDR_BAL:
+                            det["balance"].append(w[2])
+                        elif lw == "date" and det["date_x0"] is None:
+                            det["date_x0"] = w[0]
+                        elif lw in ("description", "details", "narration") and det["desc_x0"] is None:
+                            det["desc_x0"] = w[0]
+                    if det["in"] and det["out"] and det["balance"]:
+                        anchors = det
+                    break
+            if not anchors:
+                continue
+            desc_x0 = anchors.get("desc_x0") or 90
+            all_money = anchors["out"] + anchors["in"] + anchors["balance"]
+            money_left = min(all_money) - 70
+
+            def classify(x1):
+                best, bestd = None, 1e9
+                for kind in ("out", "in", "balance"):
+                    for ax in anchors[kind]:
+                        if abs(x1 - ax) < bestd:
+                            bestd, best = abs(x1 - ax), kind
+                return best if bestd < 22 else None
+
+            current = None
+            for k in sorted(lines.keys()):
+                ws = sorted(lines[k], key=lambda w: w[0])
+                date_toks = [w[4] for w in ws if w[0] < desc_x0 - 3]
+                date = _bank_iso_date(" ".join(date_toks[:3])) if date_toks else None
+                desc_toks = [w[4] for w in ws if desc_x0 - 3 <= w[0] < money_left]
+                amt, direction = None, None
+                for w in ws:
+                    if w[0] >= money_left and any(c.isdigit() for c in w[4]) and "." in w[4]:
+                        kind = classify(w[2])
+                        if kind in ("out", "in"):
+                            v = _bank_num(w[4])
+                            if v is not None and v != 0:
+                                amt, direction = abs(v), kind
+                if date and amt is not None:
+                    current = {"date": date, "description": " ".join(desc_toks).strip(),
+                               "amount": round(amt, 2), "direction": direction}
+                    rows.append(current)
+                elif current and desc_toks and not date:
+                    current["description"] = (current["description"] + " " + " ".join(desc_toks)).strip()
+        doc.close()
+    except Exception as e:
+        logger.error("Deterministic bank PDF parse failed: %s", e)
+        rows = []
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except Exception:
+            pass
+    return rows
+
+
 _BANK_STMT_PROMPT = """This PDF is a bank statement. Extract EVERY transaction row and return ONLY a JSON object:
 { "rows": [ {"date": "YYYY-MM-DD", "description": string, "amount": number, "direction": "in" | "out"} ] }
 Rules: The statement has columns like Date, Description, Payments, Deposits, Bank fees, Balance. A value in Deposits is money IN (direction "in"); a value in Payments or Bank fees is money OUT (direction "out"). Set amount to the POSITIVE transaction value (never the running Balance). Combine a payment and its bank fee into separate rows if both appear. Convert dates like "09 Mar 26" to ISO 2026-03-09. SKIP any opening-balance / closing-balance / brought-forward summary lines that have no payment or deposit value. Amounts are plain numbers with no symbols, signs or thousands separators."""
@@ -2328,6 +2675,16 @@ def _sync_gemini_extract(pdf_path: str, prompt: str, session_id: str) -> str:
 
 
 async def _run_bank_extract(job_id: str, pdf_bytes: bytes):
+    # Fast path: text-based PDFs are parsed deterministically by column position
+    # (accurate money-in/out allocation, no AI latency). Falls back to Gemini
+    # only for scanned/image statements with no extractable text.
+    try:
+        det_rows = await asyncio.to_thread(_parse_bank_pdf_text, pdf_bytes)
+    except Exception:
+        det_rows = []
+    if det_rows:
+        await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "done", "rows": det_rows, "count": len(det_rows)}})
+        return
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
     tmp.write(pdf_bytes); tmp.flush(); tmp.close()
     try:
@@ -2585,6 +2942,39 @@ async def unmatch_transaction(entity_id: str, txn_id: str, user: dict = Depends(
     await require_entity_access(user, entity_id, "bookkeeper")
     await db.bank_transactions.update_one({"id": txn_id, "entity_id": entity_id}, {"$set": {"status": "unreconciled", "matched_journal_entry_id": None}})
     return {"ok": True}
+
+
+@api.post("/entities/{entity_id}/bank-transactions/{txn_id}/ai-categorize")
+async def ai_categorize_transaction(entity_id: str, txn_id: str, user: dict = Depends(current_user)):
+    """Smart Categorise: ask Gemini to pick the best expense/income account for a
+    bank transaction that has no matching invoice or bill."""
+    await require_entity_access(user, entity_id)
+    txn = await db.bank_transactions.find_one({"id": txn_id, "entity_id": entity_id})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    kind = "expense" if txn["direction"] == "out" else "revenue"
+    accts = await db.chart_of_accounts.find(
+        {"entity_id": entity_id, "account_type": kind}, {"_id": 0}).to_list(1000)
+    if not accts:
+        raise HTTPException(status_code=404, detail="No suitable accounts found")
+    coa_str = "\n".join(f"{a['code']} {a['name']}" for a in accts)
+    flow = "money OUT (an expense/payment)" if txn["direction"] == "out" else "money IN (income/revenue)"
+    prompt = (f"A South African bank transaction reads: \"{txn.get('description') or ''}\" for R{txn['amount']}. "
+              f"It is {flow}. Choose the single best-matching account from this list and reply with ONLY its numeric code.\n{coa_str}")
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"cat-{uuid.uuid4().hex}",
+                       system_message="You are a bookkeeping assistant. Reply with a single account code only.").with_model("gemini", "gemini-3-flash-preview")
+        raw = await chat.send_message(UserMessage(text=prompt))
+    except Exception as e:
+        logger.error("AI categorise failed: %s", e)
+        raise HTTPException(status_code=502, detail="Could not get an AI suggestion. Please pick an account manually.")
+    m = re.search(r"\d{3,5}", raw or "")
+    acct = next((a for a in accts if a["code"] == m.group(0)), None) if m else None
+    if not acct:
+        acct = accts[0]
+    return {"account_id": acct["id"], "account_code": acct["code"], "account_name": acct["name"],
+            "label": f"{acct['code']} — {acct['name']}"}
 
 
 @api.post("/entities/{entity_id}/bank-transactions/{txn_id}/categorize")
