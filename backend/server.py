@@ -175,7 +175,7 @@ async def _issue_login_otp(email: str):
       <p style="color:#a1a1aa;font-size:12px">If you didn't try to sign in, you can ignore this email and your account stays secure.</p>
     </div>"""
     try:
-        await send_email(to=email, subject="Your Hapo Group login code", html=html)
+        await send_email(to=email, subject="Your Hapo Group login code", html=html, cc=False)
     except Exception as e:
         logger.error("OTP email send failed for %s: %s", email, e)
 

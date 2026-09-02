@@ -18,6 +18,7 @@ EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Hapo Group")
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
 EMAIL_FROM_EMAIL = os.environ.get("EMAIL_FROM_EMAIL")
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
+EMAIL_CC = os.environ.get("EMAIL_CC")
 
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
 _CRED_ASK = ("reply with your password", "reply with the code", "send your password", "cvv",
@@ -91,11 +92,13 @@ def _assert_safe_email(subject: str, html: str) -> None:
                 raise ValueError(f"Anchor text {m.group(1)!r} != real link host {real!r} (G3)")
 
 
-async def _send_via_resend(to, subject, html, reply, attachment_bytes, attachment_name):
+async def _send_via_resend(to, subject, html, reply, cc_list, attachment_bytes, attachment_name):
     """Send from the customer's own verified domain via their Resend account."""
     payload = {"from": f"{EMAIL_FROM_NAME} <{EMAIL_FROM_EMAIL}>", "to": [to], "subject": subject, "html": html}
     if reply:
         payload["reply_to"] = reply
+    if cc_list:
+        payload["cc"] = cc_list
     if attachment_bytes and attachment_name:
         payload["attachments"] = [{"filename": attachment_name,
                                     "content": base64.b64encode(attachment_bytes).decode("ascii")}]
@@ -107,14 +110,17 @@ async def _send_via_resend(to, subject, html, reply, attachment_bytes, attachmen
 
 
 async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
-                     attachment_bytes: bytes = None, attachment_name: str = None) -> str:
+                     attachment_bytes: bytes = None, attachment_name: str = None, cc: bool = True) -> str:
     _assert_safe_email(subject, html)
     reply = reply_to or EMAIL_REPLY_TO
-    # Preferred: the owner's own verified domain (real From = accounts@hapogroup.co.za).
+    # cc keeps the accounts inbox copied on client-facing mail; suppressed (cc=False)
+    # for sensitive one-to-one mail like login OTP codes.
+    cc_list = [EMAIL_CC] if (cc and EMAIL_CC and EMAIL_CC != to) else None
+    # Preferred: the owner's own verified domain (real From = noreply@hapohub.co.za).
     # Falls back to the managed sender so email keeps working if Resend is misconfigured.
     if RESEND_API_KEY and EMAIL_FROM_EMAIL:
         try:
-            return await _send_via_resend(to, subject, html, reply, attachment_bytes, attachment_name)
+            return await _send_via_resend(to, subject, html, reply, cc_list, attachment_bytes, attachment_name)
         except httpx.HTTPStatusError as e:
             logger.error(f"Resend send failed ({e.response.status_code}) {e.response.text}; falling back to managed sender")
         except Exception as e:
@@ -122,6 +128,8 @@ async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
     payload = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
     if reply:
         payload["contact_email"] = reply
+    if cc_list:
+        payload["cc"] = cc_list
     if attachment_bytes and attachment_name:
         payload["attachments"] = [{
             "filename": attachment_name,
