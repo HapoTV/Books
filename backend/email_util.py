@@ -16,6 +16,8 @@ EMAIL_BASE_URL = "https://integrations.emergentagent.com"  # constant — do NOT
 EMAIL_KEY = os.environ.get("EMERGENT_EMAIL_KEY", "")
 EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Hapo Group")
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
+EMAIL_FROM_EMAIL = os.environ.get("EMAIL_FROM_EMAIL")
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
 
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
 _CRED_ASK = ("reply with your password", "reply with the code", "send your password", "cvv",
@@ -89,12 +91,37 @@ def _assert_safe_email(subject: str, html: str) -> None:
                 raise ValueError(f"Anchor text {m.group(1)!r} != real link host {real!r} (G3)")
 
 
+async def _send_via_resend(to, subject, html, reply, attachment_bytes, attachment_name):
+    """Send from the customer's own verified domain via their Resend account."""
+    payload = {"from": f"{EMAIL_FROM_NAME} <{EMAIL_FROM_EMAIL}>", "to": [to], "subject": subject, "html": html}
+    if reply:
+        payload["reply_to"] = reply
+    if attachment_bytes and attachment_name:
+        payload["attachments"] = [{"filename": attachment_name,
+                                    "content": base64.b64encode(attachment_bytes).decode("ascii")}]
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post("https://api.resend.com/emails",
+                                 headers={"Authorization": f"Bearer {RESEND_API_KEY}"}, json=payload)
+    resp.raise_for_status()
+    return resp.json().get("id")
+
+
 async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
                      attachment_bytes: bytes = None, attachment_name: str = None) -> str:
     _assert_safe_email(subject, html)
+    reply = reply_to or EMAIL_REPLY_TO
+    # Preferred: the owner's own verified domain (real From = accounts@hapogroup.co.za).
+    # Falls back to the managed sender so email keeps working if Resend is misconfigured.
+    if RESEND_API_KEY and EMAIL_FROM_EMAIL:
+        try:
+            return await _send_via_resend(to, subject, html, reply, attachment_bytes, attachment_name)
+        except httpx.HTTPStatusError as e:
+            logger.error(f"Resend send failed ({e.response.status_code}) {e.response.text}; falling back to managed sender")
+        except Exception as e:
+            logger.error(f"Resend send error: {e}; falling back to managed sender")
     payload = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
-    if reply_to or EMAIL_REPLY_TO:
-        payload["contact_email"] = reply_to or EMAIL_REPLY_TO
+    if reply:
+        payload["contact_email"] = reply
     if attachment_bytes and attachment_name:
         payload["attachments"] = [{
             "filename": attachment_name,

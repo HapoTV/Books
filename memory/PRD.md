@@ -136,4 +136,9 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Receipt Vault + camera**: `ai_extract_receipt` stores the receipt image/PDF in object storage after a successful read and returns `receipt_key`; `GET /entities/{id}/receipts/file?key=` serves it (entity-scoped). `receipt_key` persists on expenses & bills; paperclip button on Bills rows opens it. `CameraCaptureModal` (getUserMedia) enables phone/laptop camera capture; "Use Camera" button on Bills.
 - **Contact CSV template**: "Template" button on Contacts downloads a ready-to-fill `contacts_template.csv`.
 
+### Stage 19 (2026-06) — branding + custom email sender
+- **Web app branding**: `public/index.html` title → "Hapo Group Accounts" (+ description); replaces the Emergent name on the browser tab.
+- **Custom email sender (own domain)**: `email_util.send_email` now sends via the owner's **own Resend account** from `accounts@hapogroup.co.za` (`EMAIL_FROM_EMAIL` + `RESEND_API_KEY` in backend .env), display name "Hapo Group Accounts", Reply-To accounts@hapogroup.co.za. Falls back to the Emergent managed sender if Resend fails, so email never breaks.
+- ⚠️ BLOCKER (user-side): the supplied Resend key returns 403 "not authorized to send from hapogroup.co.za". User must ensure the API key has Full/all-domain sending access AND hapogroup.co.za is Verified in the SAME Resend team as the key. Until fixed, emails go out via the managed fallback sender.
+
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities) — 2FA DISABLED. See test_credentials.md.
