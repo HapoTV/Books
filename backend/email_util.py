@@ -154,47 +154,90 @@ async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
         raise HTTPException(status_code=500, detail="Failed to send email.")
 
 
+_EMAIL_FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+
+
+def _email_wrap(entity_name: str, logo_url: str, inner: str, preheader: str = "", accent: str = "#002FA7") -> str:
+    """Shared modern shell: soft-grey canvas, rounded white card, accent header,
+    tidy footer with the accounts contact. All markup server-side (G4)."""
+    if logo_url:
+        brand = (f'<img src="{escape(logo_url)}" alt="{escape(entity_name)}" '
+                 'style="max-height:40px;max-width:190px;display:block;border:0" />')
+    else:
+        brand = (f'<span style="font-family:{_EMAIL_FONT};font-size:19px;font-weight:800;'
+                 f'color:{accent};letter-spacing:-0.3px">{escape(entity_name)}</span>')
+    contact = escape(EMAIL_REPLY_TO or "")
+    contact_line = (f'Questions? Email <a href="mailto:{contact}" '
+                    f'style="color:{accent};text-decoration:none;font-weight:600">{contact}</a><br/>' if contact else "")
+    pre = (f'<span style="display:none!important;visibility:hidden;opacity:0;color:transparent;'
+           f'height:0;width:0;overflow:hidden">{escape(preheader)}</span>' if preheader else "")
+    return (
+        f'<!DOCTYPE html><html><body style="margin:0;padding:0;background:#EEF1F6">{pre}'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        f'style="background:#EEF1F6;padding:30px 12px;font-family:{_EMAIL_FONT}"><tr><td align="center">'
+        f'<table role="presentation" width="560" cellpadding="0" cellspacing="0" '
+        f'style="max-width:560px;width:100%;background:#ffffff;border:1px solid #E6E8EC;border-radius:16px">'
+        f'<tr><td style="padding:22px 34px;border-bottom:3px solid {accent}">'
+        f'<table role="presentation" width="100%"><tr>'
+        f'<td align="left">{brand}</td>'
+        f'<td align="right" style="font-family:{_EMAIL_FONT};font-size:10px;font-weight:700;'
+        f'letter-spacing:1.6px;color:#98A2B3">ACCOUNTS</td>'
+        f'</tr></table></td></tr>'
+        f'<tr><td style="padding:36px 34px">{inner}</td></tr>'
+        f'<tr><td style="padding:22px 34px;background:#FAFBFC;border-top:1px solid #EEF1F6;'
+        f'border-radius:0 0 16px 16px">'
+        f'<p style="margin:0;font-family:{_EMAIL_FONT};font-size:12px;line-height:1.7;color:#98A2B3">'
+        f'{contact_line}'
+        f'Sent by {escape(EMAIL_FROM_NAME)}. We\'ll never ask for your password or card details by email.'
+        f'</p></td></tr>'
+        f'</table></td></tr></table></body></html>')
+
+
 def render_email(entity_name: str, heading: str, message: str, meta_rows: list,
                  logo_url: str = None, download_url: str = None,
                  download_label: str = "Download PDF") -> str:
-    """Unified branded HTML email for every Hapo company: logo header, message,
-    meta table and a first-party download button. `message` is escaped — callers
-    pass text, never markup (G4). `logo_url`/`download_url` are first-party https."""
+    """Branded transactional email for invoices/quotes/bills: heading, message,
+    prominent download CTA and a meta table. `message` is escaped (G4)."""
+    accent = "#002FA7"
     safe_msg = escape(message or "").replace("\n", "<br/>")
-    rows = "".join(
-        f'<tr><td style="padding:6px 16px 6px 0;color:#52525B;font-size:13px">{escape(str(k))}</td>'
-        f'<td style="padding:6px 0;color:#111;font-size:13px;font-weight:bold;text-align:right">{escape(str(v))}</td></tr>'
-        for k, v in meta_rows)
-    if logo_url:
-        brand = (f'<img src="{escape(logo_url)}" alt="{escape(entity_name)}" '
-                 'style="max-height:52px;max-width:220px;display:block" />')
-    else:
-        brand = (f'<div style="color:#002FA7;font-size:22px;font-weight:bold;'
-                 f'letter-spacing:-0.5px">{escape(entity_name)}</div>')
     button = ""
     if download_url:
         button = (
-            '<div style="margin:26px 0 8px 0">'
-            f'<a href="{escape(download_url)}" style="background:#002FA7;color:#ffffff;'
-            'text-decoration:none;padding:13px 30px;border-radius:6px;font-size:14px;'
-            f'font-weight:bold;display:inline-block">{escape(download_label)}</a></div>')
-    return (
-        '<div style="background:#F4F4F5;padding:24px 0;font-family:Arial,Helvetica,sans-serif">'
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-        'style="max-width:600px;margin:auto;background:#ffffff;border:1px solid #E4E4E7;'
-        'border-radius:8px">'
-        '<tr><td style="padding:26px 30px;border-bottom:3px solid #002FA7">'
-        f'{brand}</td></tr>'
-        '<tr><td style="padding:28px 30px">'
-        f'<div style="color:#111;font-size:18px;font-weight:bold;margin-bottom:16px">{escape(heading)}</div>'
-        f'<div style="color:#333;font-size:14px;line-height:1.6">{safe_msg}</div>'
-        f'{button}'
-        '<table role="presentation" width="100%" style="margin:20px 0 4px 0;border-top:1px solid #E4E4E7;'
-        f'border-bottom:1px solid #E4E4E7">{rows}</table>'
-        '</td></tr>'
-        '<tr><td style="padding:20px 30px;background:#FAFAFA;border-top:1px solid #E4E4E7;'
-        'border-radius:0 0 8px 8px">'
-        f'<p style="color:#888;font-size:12px;margin:0;line-height:1.5">Sent by '
-        f'{escape(EMAIL_FROM_NAME)}. Use the button above to download your PDF copy. '
-        'We never ask for your password or card details by email.</p>'
-        '</td></tr></table></div>')
+            f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 4px">'
+            f'<tr><td style="border-radius:9px;background:{accent}">'
+            f'<a href="{escape(download_url)}" style="display:inline-block;padding:14px 34px;'
+            f'font-family:{_EMAIL_FONT};font-size:14px;font-weight:700;color:#ffffff;'
+            f'text-decoration:none;letter-spacing:0.2px">{escape(download_label)} &rarr;</a>'
+            f'</td></tr></table>')
+    rows = "".join(
+        f'<tr><td style="padding:11px 0;border-top:1px solid #EEF1F6;font-family:{_EMAIL_FONT};'
+        f'font-size:13px;color:#667085">{escape(str(k))}</td>'
+        f'<td style="padding:11px 0;border-top:1px solid #EEF1F6;font-family:{_EMAIL_FONT};'
+        f'font-size:13px;color:#0B0B0F;font-weight:700;text-align:right">{escape(str(v))}</td></tr>'
+        for k, v in meta_rows)
+    inner = (
+        f'<h1 style="margin:0 0 14px;font-family:{_EMAIL_FONT};font-size:22px;font-weight:800;'
+        f'color:#0B0B0F;letter-spacing:-0.5px">{escape(heading)}</h1>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">{safe_msg}</div>'
+        f'<div style="margin:24px 0 8px">{button}</div>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        f'style="background:#F7F8FA;border:1px solid #EEF1F6;border-radius:12px;padding:4px 18px;margin-top:14px">'
+        f'{rows}</table>')
+    return _email_wrap(entity_name, logo_url, inner, preheader=heading, accent=accent)
+
+
+def render_otp_email(code: str, minutes: int = 10) -> str:
+    """Branded one-time login code email, sharing the invoice email shell."""
+    accent = "#002FA7"
+    inner = (
+        f'<h1 style="margin:0 0 12px;font-family:{_EMAIL_FONT};font-size:22px;font-weight:800;'
+        f'color:#0B0B0F;letter-spacing:-0.5px">Your login code</h1>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">'
+        f'Enter this code to finish signing in. It expires in {minutes} minutes.</div>'
+        f'<div style="margin:26px 0;background:#F7F8FA;border:1px solid #E6E8EC;border-radius:14px;'
+        f'padding:24px;text-align:center">'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:40px;font-weight:800;letter-spacing:12px;'
+        f'color:{accent}">{escape(code)}</div></div>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:13px;line-height:1.6;color:#98A2B3">'
+        f'If you didn\'t try to sign in, you can safely ignore this email — your account stays secure.</div>')
+    return _email_wrap(EMAIL_FROM_NAME, None, inner, preheader="Your login code", accent=accent)

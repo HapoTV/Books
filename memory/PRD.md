@@ -141,4 +141,8 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Custom email sender (own domain)**: `email_util.send_email` now sends via the owner's **own Resend account** from `accounts@hapogroup.co.za` (`EMAIL_FROM_EMAIL` + `RESEND_API_KEY` in backend .env), display name "Hapo Group Accounts", Reply-To accounts@hapogroup.co.za. Falls back to the Emergent managed sender if Resend fails, so email never breaks.
 - ⚠️ BLOCKER (user-side): the supplied Resend key returns 403 "not authorized to send from hapogroup.co.za". User must ensure the API key has Full/all-domain sending access AND hapogroup.co.za is Verified in the SAME Resend team as the key. Until fixed, emails go out via the managed fallback sender.
 
+### Stage 20 (2026-06) — redesigned emails + Resend sender/CC
+- **Redesigned email templates**: shared modern shell (`_email_wrap`) — soft-grey canvas, rounded white card, accent header with brand + "ACCOUNTS" tag, prominent CTA button, tidy meta table, footer with the accounts contact + security note. Used by both `render_email` (invoices/quotes/bills) and the new `render_otp_email` (login codes). Passes the `_assert_safe_email` gate; both verified live via Resend.
+- **Sender**: emails send From `Hapo Group Accounts <noreply@hapohub.co.za>` via the owner's Resend account (`RESEND_API_KEY`, `EMAIL_FROM_EMAIL`), Reply-To accounts@hapogroup.co.za, and CC accounts@hapogroup.co.za on client-facing mail (`EMAIL_CC`) — CC suppressed on OTP codes and self-CC avoided. Managed-sender fallback retained.
+
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities) — 2FA DISABLED. See test_credentials.md.

@@ -36,7 +36,7 @@ from auth import (
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
 from storage import init_storage, put_object, get_object, APP_NAME
-from email_util import send_email, render_email
+from email_util import send_email, render_email, render_otp_email
 
 # ---------------------------------------------------------------------------
 # DB setup
@@ -168,12 +168,7 @@ async def _issue_login_otp(email: str):
     await db.otp_codes.delete_many({"email": email})
     await db.otp_codes.insert_one({"email": email, "code_hash": code_hash, "expires_at": expires,
                                    "attempts": 0, "created_at": datetime.now(timezone.utc).isoformat()})
-    html = f"""<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px">
-      <h2 style="color:#002FA7;margin:0 0 8px">Your login code</h2>
-      <p style="color:#3f3f46;font-size:14px">Use this code to finish signing in to the Hapo Group accounting platform. It expires in 10 minutes.</p>
-      <div style="font-size:34px;font-weight:800;letter-spacing:8px;color:#09090B;background:#F4F4F5;padding:16px;text-align:center;border-radius:6px;margin:16px 0">{code}</div>
-      <p style="color:#a1a1aa;font-size:12px">If you didn't try to sign in, you can ignore this email and your account stays secure.</p>
-    </div>"""
+    html = render_otp_email(code, minutes=10)
     try:
         await send_email(to=email, subject="Your Hapo Group login code", html=html, cc=False)
     except Exception as e:
