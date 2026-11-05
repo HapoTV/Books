@@ -195,20 +195,18 @@ def _email_wrap(entity_name: str, logo_url: str, inner: str, preheader: str = ""
 
 def render_email(entity_name: str, heading: str, message: str, meta_rows: list,
                  logo_url: str = None, download_url: str = None,
-                 download_label: str = "Download PDF") -> str:
+                 download_label: str = "Download PDF", accent: str = "#002FA7",
+                 pay_url: str = None, pay_label: str = "Pay now") -> str:
     """Branded transactional email for invoices/quotes/bills: heading, message,
-    prominent download CTA and a meta table. `message` is escaped (G4)."""
-    accent = "#002FA7"
+    prominent CTAs and a meta table. `message` is escaped (G4)."""
     safe_msg = escape(message or "").replace("\n", "<br/>")
-    button = ""
+    cells = []
+    if pay_url:
+        cells.append(_cta(pay_url, pay_label, accent, primary=True))
     if download_url:
-        button = (
-            f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 4px">'
-            f'<tr><td style="border-radius:9px;background:{accent}">'
-            f'<a href="{escape(download_url)}" style="display:inline-block;padding:14px 34px;'
-            f'font-family:{_EMAIL_FONT};font-size:14px;font-weight:700;color:#ffffff;'
-            f'text-decoration:none;letter-spacing:0.2px">{escape(download_label)} &rarr;</a>'
-            f'</td></tr></table>')
+        cells.append(_cta(download_url, download_label, accent, primary=not pay_url))
+    button = (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 4px"><tr>'
+              + '<td style="width:10px"></td>'.join(cells) + '</tr></table>') if cells else ""
     rows = "".join(
         f'<tr><td style="padding:11px 0;border-top:1px solid #EEF1F6;font-family:{_EMAIL_FONT};'
         f'font-size:13px;color:#667085">{escape(str(k))}</td>'
@@ -224,6 +222,50 @@ def render_email(entity_name: str, heading: str, message: str, meta_rows: list,
         f'style="background:#F7F8FA;border:1px solid #EEF1F6;border-radius:12px;padding:4px 18px;margin-top:14px">'
         f'{rows}</table>')
     return _email_wrap(entity_name, logo_url, inner, preheader=heading, accent=accent)
+
+
+def _cta(url, label, accent, primary=True):
+    bg = accent if primary else "#ffffff"
+    fg = "#ffffff" if primary else accent
+    return (f'<td style="border-radius:9px;background:{bg};border:2px solid {accent}">'
+            f'<a href="{escape(url)}" style="display:inline-block;padding:12px 26px;'
+            f'font-family:{_EMAIL_FONT};font-size:14px;font-weight:700;color:{fg};'
+            f'text-decoration:none;letter-spacing:0.2px">{escape(label)} &rarr;</a></td>')
+
+
+def render_statement_email(entity_name: str, contact_name: str, message: str, rows: list,
+                           total_due: str, currency: str, as_of: str,
+                           logo_url: str = None, accent: str = "#002FA7") -> str:
+    """Customer statement: open invoices table with per-invoice pay links.
+    rows = [{number, date, due, total, balance, overdue, pay_url}]."""
+    safe_msg = escape(message or "").replace("\n", "<br/>")
+    th = (f'style="padding:9px 6px;font-family:{_EMAIL_FONT};font-size:10px;font-weight:700;'
+          f'letter-spacing:1px;color:#98A2B3;text-align:left;border-bottom:1px solid #E6E8EC"')
+    td = f'padding:10px 6px;font-family:{_EMAIL_FONT};font-size:13px;color:#0B0B0F;border-bottom:1px solid #EEF1F6'
+    body = ""
+    for r in rows:
+        due_color = "#B42318" if r.get("overdue") else "#667085"
+        pay = (f'<a href="{escape(r["pay_url"])}" style="color:{accent};font-weight:700;text-decoration:none">Pay</a>'
+               if r.get("pay_url") else "")
+        body += (f'<tr><td style="{td};font-weight:700">{escape(r["number"])}</td>'
+                 f'<td style="{td};color:{due_color}">{escape(r["due"])}</td>'
+                 f'<td style="{td};text-align:right">{escape(r["total"])}</td>'
+                 f'<td style="{td};text-align:right;font-weight:700">{escape(r["balance"])}</td>'
+                 f'<td style="{td};text-align:right">{pay}</td></tr>')
+    inner = (
+        f'<h1 style="margin:0 0 6px;font-family:{_EMAIL_FONT};font-size:22px;font-weight:800;'
+        f'color:#0B0B0F;letter-spacing:-0.5px">Statement of Account</h1>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:13px;color:#98A2B3;margin-bottom:16px">'
+        f'{escape(contact_name)} &middot; as at {escape(as_of)}</div>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">{safe_msg}</div>'
+        f'<div style="margin:22px 0;background:#F7F8FA;border:1px solid #EEF1F6;border-radius:12px;padding:18px 20px">'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:11px;font-weight:700;letter-spacing:1.4px;color:#98A2B3">TOTAL OUTSTANDING</div>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:28px;font-weight:800;color:{accent};margin-top:4px">'
+        f'{escape(currency)} {escape(total_due)}</div></div>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
+        f'<tr><th {th}>INVOICE</th><th {th}>DUE</th><th {th}>TOTAL</th><th {th}>BALANCE</th><th {th}></th></tr>'
+        f'{body}</table>')
+    return _email_wrap(entity_name, logo_url, inner, preheader=f"Statement from {entity_name}", accent=accent)
 
 
 def render_otp_email(code: str, minutes: int = 10) -> str:

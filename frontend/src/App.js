@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { Layout } from "@/components/Layout";
 import Login from "@/pages/Login";
+import PayResult from "@/pages/PayResult";
 import Dashboard from "@/pages/Dashboard";
 import Accounts from "@/pages/Accounts";
 import Journals from "@/pages/Journals";
@@ -70,6 +71,7 @@ function App() {
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
+            <Route path="/pay/result" element={<PayResult />} />
             <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
             <Route path="/accounts" element={<Protected><Accounts /></Protected>} />
             <Route path="/journals" element={<Protected><Journals /></Protected>} />

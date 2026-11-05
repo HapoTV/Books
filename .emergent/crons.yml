@@ -27,3 +27,10 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+  - name: customer-statements
+    description: "Emails monthly statements to customers with unpaid invoices on the 1st (8am SAST)"
+    cron: "0 6 1 * *"
+    endpoint: "{{BASE_URL}}/api/cron/customer-statements"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true

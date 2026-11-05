@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { entityLogoUrl, formatApiErrorDetail } from "../api";
-import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon, FloppyDisk, ShieldCheck } from "@phosphor-icons/react";
+import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon, FloppyDisk, ShieldCheck, EnvelopeSimple, CreditCard } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function Settings() {
@@ -33,6 +33,8 @@ export default function Settings() {
       />
 
       <BrandColorPicker entity={activeEntity} entityId={activeEntityId} canEdit={canEdit} onChange={loadEntities} />
+
+      <EmailAutomationCard entity={activeEntity} entityId={activeEntityId} canEdit={canEdit} onChange={loadEntities} />
 
       <CompanyDetailsForm entity={activeEntity} entityId={activeEntityId} canEdit={canEdit} onChange={loadEntities} />
 
@@ -196,6 +198,56 @@ function BrandColorPicker({ entity, entityId, canEdit, onChange }) {
       ) : (
         <div className="text-xs text-[#A1A1AA] mt-3">Owner/admin can change this.</div>
       )}
+    </div>
+  );
+}
+
+function AutoToggle({ id, label, hint, on, disabled, onClick }) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-3 border-t border-[#F4F4F5] first:border-t-0">
+      <div>
+        <div className="text-sm font-semibold">{label}</div>
+        <div className="text-xs text-[#52525B] mt-0.5">{hint}</div>
+      </div>
+      <button onClick={onClick} disabled={disabled} data-testid={`toggle-${id}`} aria-pressed={on}
+        className={`relative w-11 h-6 shrink-0 transition-colors duration-150 disabled:opacity-50 ${on ? "bg-[#009951]" : "bg-[#D4D4D8]"}`}>
+        <span className={`absolute top-0.5 w-5 h-5 bg-white transition-transform duration-150 ${on ? "translate-x-[22px]" : "translate-x-0.5"}`} style={{ left: 0 }} />
+      </button>
+    </div>
+  );
+}
+
+function EmailAutomationCard({ entity, entityId, canEdit, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const [online, setOnline] = useState(null);
+  React.useEffect(() => { client.get("/payments/online-status").then((r) => setOnline(r.data.enabled)).catch(() => setOnline(false)); }, []);
+  if (!entity) return null;
+  const state = { auto_reminders: !!entity.auto_reminders, auto_statements: !!entity.auto_statements };
+  const flip = async (k) => {
+    setBusy(true);
+    try {
+      await client.put(`/entities/${entityId}/email-automation`, { ...state, [k]: !state[k] });
+      toast.success("Email automation updated");
+      await onChange();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="border border-[#E4E4E7] bg-white p-6 mt-4" data-testid="email-automation-card">
+      <div className="flex items-center gap-2">
+        <EnvelopeSimple size={18} weight="bold" className="text-[#002FA7]" />
+        <span className="font-chivo font-bold text-lg tracking-tight">Customer Emails</span>
+      </div>
+      <p className="text-xs text-[#52525B] mt-1">Automatic emails for <b>{entity.name}</b>, sent in your brand colour.</p>
+      <div className="mt-3">
+        <AutoToggle id="auto-reminders" label="Overdue payment reminders" hint="Polite reminders at 7, 14 and 30 days overdue (each sent once per invoice)." on={state.auto_reminders} disabled={!canEdit || busy} onClick={() => flip("auto_reminders")} />
+        <AutoToggle id="auto-statements" label="Monthly statements" hint="On the 1st of every month, each customer with unpaid invoices gets a statement." on={state.auto_statements} disabled={!canEdit || busy} onClick={() => flip("auto_statements")} />
+      </div>
+      <div className="mt-3 text-xs flex items-center gap-2" data-testid="online-payments-status">
+        <CreditCard size={14} weight="bold" className={online ? "text-[#009951]" : "text-[#A1A1AA]"} />
+        {online === null ? "Checking online payments…" : online ? "Online payments on — ZAR invoice emails include a Pay now button (Paystack)." : "Online payments not connected yet — invoice emails won't show a Pay now button."}
+      </div>
+      {!canEdit && <div className="text-xs text-[#A1A1AA] mt-3">Owner/admin can change this.</div>}
     </div>
   );
 }

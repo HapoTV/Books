@@ -22,7 +22,7 @@ from typing import List, Optional
 
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Request, Response, Query, UploadFile, File, Header
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import StreamingResponse
+from starlette.responses import StreamingResponse, RedirectResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
 from bson import ObjectId
@@ -36,7 +36,7 @@ from auth import (
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
 from storage import init_storage, put_object, get_object, APP_NAME
-from email_util import send_email, render_email, render_otp_email
+from email_util import send_email, render_email, render_otp_email, render_statement_email
 
 # ---------------------------------------------------------------------------
 # DB setup
@@ -53,6 +53,7 @@ logger = logging.getLogger("hapo")
 
 ROLE_RANK = {"viewer": 1, "bookkeeper": 2, "accountant": 3, "admin": 4, "owner": 5}
 WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
+PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
 PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
 
 
@@ -1147,6 +1148,12 @@ async def record_payment(entity_id: str, invoice_id: str, body: PaymentInput, us
     amount = money(body.amount)
     if amount <= 0 or amount > outstanding + 0.001:
         raise HTTPException(status_code=400, detail=f"Payment must be between 0 and {outstanding:,.2f}")
+    return await _apply_invoice_payment(entity_id, inv, amount, body.date, bank, ar, body.method, body.reference, user)
+
+
+async def _apply_invoice_payment(entity_id, inv, amount, pay_date, bank, ar, method, reference, user):
+    body = PaymentInput(date=pay_date, amount=amount, bank_account_id=bank["id"], method=method, reference=reference)
+    invoice_id = inv["id"]
     rate = inv.get("exchange_rate", 1.0) or 1.0
     base = money(amount * rate)
     je = {
@@ -4740,8 +4747,11 @@ async def _email_document(entity_id, doc, kind, to, message, user, heading_prefi
     download_url = await _make_doc_link(entity_id, doc_type=("invoice" if kind == "invoice" else "quote"),
                                         doc_id=doc["id"], doc_kind=doc_kind)
     download_label = "Download Quote (PDF)" if kind == "quote" else "Download Invoice (PDF)"
+    pay_url = await _make_pay_link(entity_id, doc) if kind == "invoice" else None
     html = render_email(entity.get("name", "Hapo Group"), heading, message, meta,
-                        logo_url=logo_url, download_url=download_url, download_label=download_label)
+                        logo_url=logo_url, download_url=download_url, download_label=download_label,
+                        accent=_brand_color(entity), pay_url=pay_url,
+                        pay_label=f"Pay {cur} {balance:,.2f} now")
     subject = f"{heading} from {entity.get('name', 'Hapo Group')}"
     eid = await send_email(to=recipient, subject=subject, html=html)
     return recipient, eid, number
@@ -4787,29 +4797,55 @@ async def email_invoice_reminder(entity_id: str, invoice_id: str, body: EmailSen
     return {"ok": True, "to": recipient, "email_id": eid}
 
 
-async def _run_payment_reminders():
-    today = datetime.now(timezone.utc).date().isoformat()
+REMINDER_STAGES = [7, 14, 30]
+_REMINDER_COPY = {
+    7: "This is a friendly reminder that invoice {n} is now 7 days overdue. If you've already paid, thank you and please ignore this note. Otherwise you can settle it securely using the button below.",
+    14: "Invoice {n} is now 14 days overdue. We'd appreciate it if you could arrange payment soon, or let us know if there's anything holding it up.",
+    30: "Invoice {n} is now 30 days overdue. Please settle the outstanding balance as a matter of priority, or reply to this email so we can agree on a way forward.",
+}
+
+
+def _due_stage(inv, today):
+    """Highest 7/14/30-day stage reached that hasn't been emailed yet."""
+    try:
+        days = (today - date.fromisoformat(inv.get("due_date", "")[:10])).days
+    except ValueError:
+        return None
+    sent = set(inv.get("reminder_stages_sent") or [])
+    reached = [s for s in REMINDER_STAGES if days >= s]
+    if not reached or reached[-1] in sent:
+        return None
+    return reached[-1]
+
+
+async def _run_payment_reminders(entity_ids=None):
+    today = datetime.now(timezone.utc).date()
     sys_user = {"id": "system", "full_name": "System"}
+    q = {"auto_reminders": True} if entity_ids is None else {"id": {"$in": entity_ids}}
+    ids = [e["id"] for e in await db.entities.find(q, {"id": 1}).to_list(100)]
     sent = 0
-    invoices = await db.invoices.find({"status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(5000)
+    invoices = await db.invoices.find({"entity_id": {"$in": ids}, "status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(5000)
     for inv in invoices:
-        if inv.get("due_date", "") >= today:
-            continue
         if money(inv.get("total", 0) - inv.get("amount_paid", 0)) <= 0:
+            continue
+        stage = _due_stage(inv, today)
+        if not stage:
             continue
         contact = await db.contacts.find_one({"id": inv["contact_id"]}, {"_id": 0})
         if not (contact or {}).get("email"):
             continue
-        entity = await _fetch_entity(inv["entity_id"])
-        msg = (f"This is a friendly reminder that invoice {inv['invoice_number']} is now overdue. "
-               f"Please arrange payment at your earliest convenience. Use the download button below to view your copy.")
+        msg = _REMINDER_COPY[stage].format(n=inv["invoice_number"])
         try:
-            await _email_document(inv["entity_id"], inv, "invoice", None, msg, sys_user, "Payment Reminder —", reminder=True)
-            await db.invoices.update_one({"id": inv["id"]}, {"$set": {"last_reminded_at": datetime.now(timezone.utc).isoformat()}})
+            await _email_document(inv["entity_id"], inv, "invoice", None, msg, sys_user, f"{stage}-Day Reminder —", reminder=True)
+            stages = sorted(set((inv.get("reminder_stages_sent") or []) + [s for s in REMINDER_STAGES if s <= stage]))
+            await db.invoices.update_one({"id": inv["id"]}, {"$set": {
+                "last_reminded_at": datetime.now(timezone.utc).isoformat(), "reminder_stages_sent": stages}})
+            await _audit(inv["entity_id"], sys_user, "reminder", "invoices", inv["id"], inv["invoice_number"], f"Auto {stage}-day reminder to {contact['email']}")
             sent += 1
         except Exception as e:
             logger.error("Reminder failed for %s: %s", inv.get("invoice_number"), e)
     logger.info("Payment reminders sent: %d", sent)
+    return sent
 
 
 @api.post("/cron/payment-reminders")
@@ -4819,6 +4855,207 @@ async def cron_payment_reminders(authorization: Optional[str] = Header(None)):
         raise HTTPException(status_code=401, detail="unauthorized")
     asyncio.create_task(_run_payment_reminders())
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Email automation settings (per company)
+# ---------------------------------------------------------------------------
+class EmailAutomationInput(BaseModel):
+    auto_reminders: bool
+    auto_statements: bool
+
+
+@api.put("/entities/{entity_id}/email-automation")
+async def set_email_automation(entity_id: str, body: EmailAutomationInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "admin")
+    await db.entities.update_one({"id": entity_id}, {"$set": body.model_dump()})
+    await _audit(entity_id, user, "settings", "entities", entity_id, "Email automation",
+                 f"reminders={body.auto_reminders}, statements={body.auto_statements}")
+    return {"ok": True, **body.model_dump()}
+
+
+# ---------------------------------------------------------------------------
+# Customer statements
+# ---------------------------------------------------------------------------
+async def _email_statement(entity_id, contact, to=None, message=None):
+    entity = await _fetch_entity(entity_id)
+    recipient = (to or contact.get("email") or "").strip()
+    if not recipient:
+        raise HTTPException(status_code=400, detail="No email address for this contact. Add one to the contact first.")
+    invs = await db.invoices.find({"entity_id": entity_id, "contact_id": contact["id"],
+                                   "status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(1000)
+    invs = [i for i in invs if money(i.get("total", 0) - i.get("amount_paid", 0)) > 0]
+    if not invs:
+        raise HTTPException(status_code=400, detail="This customer has no outstanding invoices.")
+    invs.sort(key=lambda i: i.get("due_date", ""))
+    today = datetime.now(timezone.utc).date().isoformat()
+    currencies = {i.get("currency") or "ZAR" for i in invs}
+    cur = currencies.pop() if len(currencies) == 1 else "ZAR"
+    rows, total_due = [], 0.0
+    for i in invs:
+        bal = money(i.get("total", 0) - i.get("amount_paid", 0))
+        total_due += bal if len(currencies) == 0 else money(bal * (i.get("exchange_rate") or 1))
+        rows.append({"number": i["invoice_number"], "date": i.get("issue_date", ""), "due": i.get("due_date", ""),
+                     "total": f"{money(i.get('total', 0)):,.2f}", "balance": f"{bal:,.2f}",
+                     "overdue": i.get("due_date", "") < today, "pay_url": await _make_pay_link(entity_id, i)})
+    msg = message or (f"Hi {contact.get('contact_person') or contact['name']},\n\nPlease find below your statement of account "
+                      f"with {entity['name']}. You can pay any invoice securely using its Pay link.")
+    logo_url = f"{PUBLIC_BASE}/api/public/entities/{entity_id}/logo" if entity.get("logo_path") else None
+    html = render_statement_email(entity["name"], contact["name"], msg, rows, f"{money(total_due):,.2f}", cur, today,
+                                  logo_url=logo_url, accent=_brand_color(entity))
+    eid = await send_email(to=recipient, subject=f"Statement of Account from {entity['name']}", html=html)
+    await db.contacts.update_one({"id": contact["id"]}, {"$set": {"last_statement_at": datetime.now(timezone.utc).isoformat()}})
+    return recipient, eid, len(rows), money(total_due)
+
+
+@api.post("/entities/{entity_id}/contacts/{contact_id}/statement/email")
+async def email_statement(entity_id: str, contact_id: str, body: EmailSendInput, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id, "bookkeeper")
+    contact = await db.contacts.find_one({"id": contact_id, "entity_id": entity_id}, {"_id": 0})
+    if not contact:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    recipient, eid, count, total = await _email_statement(entity_id, contact, body.to, body.message or None)
+    await _audit(entity_id, user, "email", "contacts", contact_id, contact["name"], f"Statement ({count} invoices) emailed to {recipient}")
+    return {"ok": True, "to": recipient, "email_id": eid, "invoice_count": count, "total_due": total}
+
+
+async def _run_monthly_statements():
+    sent = 0
+    for ent in await db.entities.find({"auto_statements": True}, {"_id": 0, "id": 1}).to_list(100):
+        open_ids = await db.invoices.distinct("contact_id", {"entity_id": ent["id"], "status": {"$in": ["sent", "partial"]}})
+        for c in await db.contacts.find({"id": {"$in": open_ids}, "email": {"$nin": [None, ""]}}, {"_id": 0}).to_list(3000):
+            try:
+                await _email_statement(ent["id"], c)
+                sent += 1
+            except Exception as e:
+                logger.error("Statement failed for %s: %s", c.get("name"), e)
+    logger.info("Monthly statements sent: %d", sent)
+
+
+@api.post("/cron/customer-statements")
+async def cron_customer_statements(request: Request, authorization: Optional[str] = Header(None)):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    token = (authorization or "").replace("Bearer ", "").strip()
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    run_id = request.headers.get("x-webhook-id") or uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "customer-statements", "at": datetime.now(timezone.utc).isoformat()})
+    asyncio.create_task(_run_monthly_statements())
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Online payments (Paystack) — "Pay now" links in invoice emails
+# ---------------------------------------------------------------------------
+async def _make_pay_link(entity_id, inv):
+    """Tokenised public pay link; only for ZAR invoices with a balance when Paystack is configured."""
+    if not PAYSTACK_SECRET_KEY or (inv.get("currency") or "ZAR") != "ZAR":
+        return None
+    if inv.get("status") not in ("sent", "partial") or money(inv.get("total", 0) - inv.get("amount_paid", 0)) <= 0:
+        return None
+    token = uuid.uuid4().hex + uuid.uuid4().hex
+    await db.pay_tokens.insert_one({
+        "token": token, "entity_id": entity_id, "invoice_id": inv["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=90)).isoformat(),
+    })
+    return f"{PUBLIC_BASE}/api/public/pay/{token}"
+
+
+@api.get("/public/pay/{token}")
+async def public_pay(token: str):
+    rec = await db.pay_tokens.find_one({"token": token}, {"_id": 0})
+    if not rec or rec["expires_at"] < datetime.now(timezone.utc).isoformat():
+        return RedirectResponse(f"{PUBLIC_BASE}/pay/result?error=expired", status_code=302)
+    inv = await db.invoices.find_one({"id": rec["invoice_id"]}, {"_id": 0})
+    balance = money((inv or {}).get("total", 0) - (inv or {}).get("amount_paid", 0))
+    if not inv or inv.get("status") not in ("sent", "partial") or balance <= 0:
+        return RedirectResponse(f"{PUBLIC_BASE}/pay/result?error=settled", status_code=302)
+    contact = await db.contacts.find_one({"id": inv["contact_id"]}, {"_id": 0}) or {}
+    reference = f"hapo_{uuid.uuid4().hex[:20]}"
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.post("https://api.paystack.co/transaction/initialize",
+                         headers={"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}"},
+                         json={"email": contact.get("email") or os.environ.get("EMAIL_CC"),
+                               "amount": int(round(balance * 100)), "currency": "ZAR", "reference": reference,
+                               "callback_url": f"{PUBLIC_BASE}/pay/result",
+                               "metadata": {"invoice_id": inv["id"], "entity_id": inv["entity_id"],
+                                            "invoice_number": inv["invoice_number"]}})
+    res = r.json()
+    if not res.get("status"):
+        logger.error("Paystack init failed: %s", res.get("message"))
+        return RedirectResponse(f"{PUBLIC_BASE}/pay/result?error=gateway", status_code=302)
+    await db.online_payments.insert_one({
+        "reference": reference, "entity_id": inv["entity_id"], "invoice_id": inv["id"],
+        "invoice_number": inv["invoice_number"], "amount": balance, "currency": "ZAR",
+        "status": "pending", "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return RedirectResponse(res["data"]["authorization_url"], status_code=302)
+
+
+async def _settle_online_payment(reference, data):
+    """Idempotently post a successful Paystack charge against its invoice."""
+    rec = await db.online_payments.find_one_and_update(
+        {"reference": reference, "status": "pending"}, {"$set": {"status": "applying"}})
+    if not rec:
+        return await db.online_payments.find_one({"reference": reference}, {"_id": 0})
+    inv = await db.invoices.find_one({"id": rec["invoice_id"]})
+    bank = await _account_by_code(rec["entity_id"], "1000")
+    ar = await _account_by_code(rec["entity_id"], "1100")
+    paid = money((data.get("amount") or 0) / 100)
+    outstanding = money(inv["total"] - inv.get("amount_paid", 0))
+    amount = min(paid, outstanding)
+    if amount > 0 and bank and ar:
+        sys_user = {"id": "system", "full_name": "Paystack"}
+        await _apply_invoice_payment(rec["entity_id"], inv, amount, datetime.now(timezone.utc).date().isoformat(),
+                                     bank, ar, "card", f"Paystack {reference}", sys_user)
+    await db.online_payments.update_one({"reference": reference}, {"$set": {
+        "status": "applied", "paid_amount": paid, "applied_amount": amount,
+        "paid_at": datetime.now(timezone.utc).isoformat()}})
+    return await db.online_payments.find_one({"reference": reference}, {"_id": 0})
+
+
+@api.get("/public/pay/verify/{reference}")
+async def public_pay_verify(reference: str):
+    rec = await db.online_payments.find_one({"reference": reference}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    if rec["status"] == "pending":
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.get(f"https://api.paystack.co/transaction/verify/{reference}",
+                            headers={"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}"})
+        res = r.json()
+        if res.get("status") and res["data"]["status"] == "success":
+            rec = await _settle_online_payment(reference, res["data"])
+        elif res.get("status") and res["data"]["status"] in ("failed", "abandoned"):
+            await db.online_payments.update_one({"reference": reference, "status": "pending"}, {"$set": {"status": res["data"]["status"]}})
+            rec["status"] = res["data"]["status"]
+    entity = await _fetch_entity(rec["entity_id"])
+    return {"status": "success" if rec["status"] == "applied" else rec["status"],
+            "invoice_number": rec["invoice_number"], "amount": rec.get("paid_amount", rec["amount"]),
+            "currency": rec["currency"], "entity_name": entity.get("name"), "brand_color": _brand_color(entity)}
+
+
+@api.post("/paystack/webhook")
+async def paystack_webhook(request: Request):
+    body = await request.body()
+    sig = request.headers.get("x-paystack-signature") or ""
+    expected = hmac.new(PAYSTACK_SECRET_KEY.encode(), body, hashlib.sha512).hexdigest()
+    if not PAYSTACK_SECRET_KEY or not hmac.compare_digest(expected, sig):
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    event = json.loads(body or b"{}")
+    if event.get("event") == "charge.success":
+        ref = event.get("data", {}).get("reference")
+        if ref and await db.online_payments.find_one({"reference": ref}):
+            await _settle_online_payment(ref, event["data"])
+    return {"status": "ok"}
+
+
+@api.get("/payments/online-status")
+async def online_payments_status(user: dict = Depends(current_user)):
+    return {"enabled": bool(PAYSTACK_SECRET_KEY)}
 
 
 
