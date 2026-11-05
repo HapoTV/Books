@@ -4877,6 +4877,119 @@ async def set_email_automation(entity_id: str, body: EmailAutomationInput, user:
 # ---------------------------------------------------------------------------
 # Customer statements
 # ---------------------------------------------------------------------------
+def _statement_pdf(entity, contact, invs, as_of, cur):
+    """Branded A4 statement of account: open invoices, ageing summary, banking details."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
+    ink, grey = colors.HexColor("#1A1A1A"), colors.HexColor("#6B7280")
+    brand = colors.HexColor(_brand_color(entity))
+    ss = getSampleStyleSheet()
+    P = lambda name, **kw: ParagraphStyle(name, parent=ss["Normal"], **{"textColor": ink, **kw})
+    title_st = P("t", fontName="Helvetica-Bold", fontSize=26, leading=30)
+    sub_st = P("s", fontSize=10, textColor=grey, leading=13)
+    sup_st = P("sup", fontSize=9, leading=12, alignment=2)
+    cust_st = P("c", fontSize=9, leading=13)
+    small = P("sm", fontSize=8, leading=11)
+    W = 174 * mm
+    fmt = lambda n: f"{money(n):,.2f}"
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=16 * mm, bottomMargin=18 * mm, leftMargin=18 * mm, rightMargin=18 * mm)
+    sup = [f"<b>{entity.get('legal_name') or entity.get('name', '')}</b>"]
+    if entity.get("address"):
+        sup.append(_ml(entity["address"]))
+    if entity.get("tax_number"):
+        sup.append(f"VAT Number: {entity['tax_number']}")
+    logo = _entity_logo_flowable(entity, max_w_mm=42, max_h_mm=20)
+    if logo:
+        logo.hAlign = "RIGHT"
+    right = ([logo, Spacer(1, 3 * mm)] if logo else []) + [Paragraph("<br/>".join(sup), sup_st)]
+    header = Table([[[Paragraph("STATEMENT", title_st), Paragraph(f"Statement of account as at {as_of}", sub_st)], right]],
+                   colWidths=[95 * mm, W - 95 * mm])
+    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("LINEBELOW", (0, 0), (-1, 0), 2, brand),
+                                ("BOTTOMPADDING", (0, 0), (-1, 0), 8)]))
+
+    cust = [f"<b>{contact.get('name', '')}</b>"]
+    if contact.get("contact_person"):
+        cust.append(f"Attn: {contact['contact_person']}")
+    if contact.get("billing_address"):
+        cust.append(_ml(contact["billing_address"]))
+    if contact.get("tax_number"):
+        cust.append(f"VAT Number: {contact['tax_number']}")
+    today = date.fromisoformat(as_of)
+    buckets = [0.0] * 5
+    total = 0.0
+    rows = [["Invoice", "Date", "Due Date", "Days Overdue", f"Total {cur}", f"Paid {cur}", f"Balance {cur}"]]
+    for i in invs:
+        bal = money(i.get("total", 0) - i.get("amount_paid", 0))
+        try:
+            od = (today - date.fromisoformat(i.get("due_date", "")[:10])).days
+        except ValueError:
+            od = 0
+        buckets[0 if od <= 0 else 1 if od <= 30 else 2 if od <= 60 else 3 if od <= 90 else 4] += bal
+        total += bal
+        rows.append([i["invoice_number"], i.get("issue_date", ""), i.get("due_date", ""), str(od) if od > 0 else "—",
+                     fmt(i.get("total", 0)), fmt(i.get("amount_paid", 0)), fmt(bal)])
+    due_box = Table([[Paragraph("TOTAL OUTSTANDING", P("dl", fontName="Helvetica-Bold", fontSize=8, textColor=grey))],
+                     [Paragraph(f"{cur} {fmt(total)}", P("dv", fontName="Helvetica-Bold", fontSize=18, leading=22, textColor=brand))]],
+                    colWidths=[W - 95 * mm])
+    due_box.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F3F4F6")),
+                                 ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6),
+                                 ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    party = Table([[Paragraph("<br/>".join(cust), cust_st), due_box]], colWidths=[95 * mm, W - 95 * mm])
+    party.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+    rows.append(["", "", "", "", "", "TOTAL", fmt(total)])
+    tbl = Table(rows, colWidths=[28 * mm, 22 * mm, 22 * mm, 22 * mm, 27 * mm, 25 * mm, 28 * mm], repeatRows=1)
+    tbl.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 8.5), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("BACKGROUND", (0, 0), (-1, 0), brand),
+        ("ALIGN", (3, 0), (-1, -1), "RIGHT"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#F3F3F4")]),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"), ("LINEABOVE", (0, -1), (-1, -1), 1, ink),
+        ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    age = Table([["Current", "1–30 days", "31–60 days", "61–90 days", "90+ days"], [fmt(b) for b in buckets]],
+                colWidths=[W / 5] * 5)
+    age.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8.5), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                             ("TEXTCOLOR", (0, 0), (-1, 0), grey), ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+                             ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D4D4D8")),
+                             ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#E4E4E7")),
+                             ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    bank = [f"<b>{k}:</b> {entity[f]}" for k, f in [("Account Holder", "bank_account_name"), ("Bank", "bank_name"),
+            ("Account Number", "bank_account_number"), ("Branch Code", "bank_branch_code"), ("Account Type", "bank_account_type")]
+            if entity.get(f)]
+    elements = [header, Spacer(1, 7 * mm), party, Spacer(1, 8 * mm), tbl, Spacer(1, 8 * mm),
+                Paragraph("<b>Ageing Summary</b>", P("ah", fontSize=9, leading=13)), Spacer(1, 2 * mm), age]
+    if bank:
+        elements += [Spacer(1, 8 * mm), Paragraph("<b>Payment Details</b>", P("bh", fontSize=9, leading=13)),
+                     Paragraph("<br/>".join(bank) + "<br/>Please use your invoice number as the payment reference.", small)]
+
+    def footer(canvas, _doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(grey)
+        bits = []
+        if entity.get("company_reg_no"):
+            bits.append(f"Company Registration No: {entity['company_reg_no']}.")
+        ro = entity.get("registered_office") or entity.get("address") or ""
+        if ro:
+            bits.append("Registered Office: " + " ".join(str(ro).split()) + ".")
+        canvas.drawString(18 * mm, 9 * mm, "  ".join(bits)[:160])
+        canvas.drawRightString(18 * mm + W, 9 * mm, f"Page {_doc.page}")
+        canvas.restoreState()
+
+    doc.build(elements, onFirstPage=footer, onLaterPages=footer)
+    return buf.getvalue()
+
+
 async def _email_statement(entity_id, contact, to=None, message=None):
     entity = await _fetch_entity(entity_id)
     recipient = (to or contact.get("email") or "").strip()
@@ -4899,11 +5012,14 @@ async def _email_statement(entity_id, contact, to=None, message=None):
                      "total": f"{money(i.get('total', 0)):,.2f}", "balance": f"{bal:,.2f}",
                      "overdue": i.get("due_date", "") < today, "pay_url": await _make_pay_link(entity_id, i)})
     msg = message or (f"Hi {contact.get('contact_person') or contact['name']},\n\nPlease find below your statement of account "
-                      f"with {entity['name']}. You can pay any invoice securely using its Pay link.")
+                      f"with {entity['name']}. A PDF copy is attached for your records.")
     logo_url = f"{PUBLIC_BASE}/api/public/entities/{entity_id}/logo" if entity.get("logo_path") else None
     html = render_statement_email(entity["name"], contact["name"], msg, rows, f"{money(total_due):,.2f}", cur, today,
                                   logo_url=logo_url, accent=_brand_color(entity))
-    eid = await send_email(to=recipient, subject=f"Statement of Account from {entity['name']}", html=html)
+    pdf = await asyncio.to_thread(_statement_pdf, entity, contact, invs, today, cur)
+    safe_name = re.sub(r"[^A-Za-z0-9]+", "_", contact["name"]).strip("_")[:40] or "Customer"
+    eid = await send_email(to=recipient, subject=f"Statement of Account from {entity['name']}", html=html,
+                           attachment_bytes=pdf, attachment_name=f"Statement_{safe_name}_{today}.pdf")
     await db.contacts.update_one({"id": contact["id"]}, {"$set": {"last_statement_at": datetime.now(timezone.utc).isoformat()}})
     return recipient, eid, len(rows), money(total_due)
 
