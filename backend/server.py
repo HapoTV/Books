@@ -6,6 +6,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 import os
 import io
+import base64
 import uuid
 import hmac
 import httpx
@@ -4990,20 +4991,51 @@ def _statement_pdf(entity, contact, invs, as_of, cur):
     return buf.getvalue()
 
 
-async def _email_statement(entity_id, contact, to=None, message=None):
-    entity = await _fetch_entity(entity_id)
-    recipient = (to or contact.get("email") or "").strip()
-    if not recipient:
-        raise HTTPException(status_code=400, detail="No email address for this contact. Add one to the contact first.")
+async def _open_invoices(entity_id, contact):
     invs = await db.invoices.find({"entity_id": entity_id, "contact_id": contact["id"],
                                    "status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(1000)
     invs = [i for i in invs if money(i.get("total", 0) - i.get("amount_paid", 0)) > 0]
     if not invs:
         raise HTTPException(status_code=400, detail="This customer has no outstanding invoices.")
     invs.sort(key=lambda i: i.get("due_date", ""))
+    currencies = {i.get("currency") or "ZAR" for i in invs}
+    return invs, (currencies.pop() if len(currencies) == 1 else "ZAR")
+
+
+def _statement_filename(contact, today):
+    safe_name = re.sub(r"[^A-Za-z0-9]+", "_", contact["name"]).strip("_")[:40] or "Customer"
+    return f"Statement_{safe_name}_{today}.pdf"
+
+
+@api.get("/entities/{entity_id}/contacts/{contact_id}/statement/pdf")
+async def statement_pdf(entity_id: str, contact_id: str, preview: bool = False, user: dict = Depends(current_user)):
+    await require_entity_access(user, entity_id)
+    contact = await db.contacts.find_one({"id": contact_id, "entity_id": entity_id}, {"_id": 0})
+    if not contact:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    invs, cur = await _open_invoices(entity_id, contact)
+    entity = await _fetch_entity(entity_id)
+    today = datetime.now(timezone.utc).date().isoformat()
+    pdf = await asyncio.to_thread(_statement_pdf, entity, contact, invs, today, cur)
+    if preview:
+        import pymupdf
+        def _pages():
+            d = pymupdf.open(stream=pdf, filetype="pdf")
+            return ["data:image/png;base64," + base64.b64encode(p.get_pixmap(dpi=110).tobytes("png")).decode() for p in d]
+        return {"pages": await asyncio.to_thread(_pages), "filename": _statement_filename(contact, today)}
+    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
+                             headers={"Content-Disposition": f'inline; filename="{_statement_filename(contact, today)}"'})
+
+
+async def _email_statement(entity_id, contact, to=None, message=None):
+    entity = await _fetch_entity(entity_id)
+    recipient = (to or contact.get("email") or "").strip()
+    if not recipient:
+        raise HTTPException(status_code=400, detail="No email address for this contact. Add one to the contact first.")
+    invs, cur = await _open_invoices(entity_id, contact)
     today = datetime.now(timezone.utc).date().isoformat()
     currencies = {i.get("currency") or "ZAR" for i in invs}
-    cur = currencies.pop() if len(currencies) == 1 else "ZAR"
+    currencies = set() if len(currencies) == 1 else currencies
     rows, total_due = [], 0.0
     for i in invs:
         bal = money(i.get("total", 0) - i.get("amount_paid", 0))
@@ -5017,9 +5049,8 @@ async def _email_statement(entity_id, contact, to=None, message=None):
     html = render_statement_email(entity["name"], contact["name"], msg, rows, f"{money(total_due):,.2f}", cur, today,
                                   logo_url=logo_url, accent=_brand_color(entity))
     pdf = await asyncio.to_thread(_statement_pdf, entity, contact, invs, today, cur)
-    safe_name = re.sub(r"[^A-Za-z0-9]+", "_", contact["name"]).strip("_")[:40] or "Customer"
     eid = await send_email(to=recipient, subject=f"Statement of Account from {entity['name']}", html=html,
-                           attachment_bytes=pdf, attachment_name=f"Statement_{safe_name}_{today}.pdf")
+                           attachment_bytes=pdf, attachment_name=_statement_filename(contact, today))
     await db.contacts.update_one({"id": contact["id"]}, {"$set": {"last_statement_at": datetime.now(timezone.utc).isoformat()}})
     return recipient, eid, len(rows), money(total_due)
 

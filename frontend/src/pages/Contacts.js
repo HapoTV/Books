@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import client, { formatApiErrorDetail } from "../api";
 import { Plus, PencilSimple, Trash, MagnifyingGlass, UserCircle, UploadSimple, Receipt } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { StatementModal } from "../components/StatementModal";
 
 const TYPES = ["all", "customer", "supplier", "both"];
 const EMPTY = { name: "", type: "customer", contact_person: "", email: "", phone: "", billing_address: "", postal_address: "", tax_number: "", default_currency: "ZAR" };
@@ -34,16 +35,7 @@ export default function Contacts() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
-  const [sending, setSending] = useState(null);
-  const sendStatement = async (c) => {
-    if (!window.confirm(`Email a statement of outstanding invoices to ${c.email || c.name}?`)) return;
-    setSending(c.id);
-    try {
-      const { data } = await client.post(`/entities/${activeEntityId}/contacts/${c.id}/statement/email`, {});
-      toast.success(`Statement (${data.invoice_count} invoice${data.invoice_count === 1 ? "" : "s"}) sent to ${data.to}`);
-    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
-    finally { setSending(null); }
-  };
+  const [statementFor, setStatementFor] = useState(null);
   const csvRef = useRef(null);
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
@@ -157,7 +149,7 @@ export default function Contacts() {
                 <td className="px-4 py-2.5 text-right">
                   {canEdit && (
                     <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-                      {c.type !== "supplier" && <button onClick={() => sendStatement(c)} disabled={sending === c.id} data-testid={`statement-contact-${c.id}`} title="Email statement of outstanding invoices" className="p-1.5 hover:bg-[#DBEAFE] text-[#002FA7] disabled:opacity-40"><Receipt size={15} weight="bold" /></button>}
+                      {c.type !== "supplier" && <button onClick={() => setStatementFor(c)} data-testid={`statement-contact-${c.id}`} title="Preview, download or email statement" className="p-1.5 hover:bg-[#DBEAFE] text-[#002FA7] disabled:opacity-40"><Receipt size={15} weight="bold" /></button>}
                       <button onClick={() => setModal({ mode: "edit", data: c })} data-testid={`edit-contact-${c.id}`} className="p-1.5 hover:bg-[#E4E4E7]"><PencilSimple size={15} weight="bold" /></button>
                       <button onClick={() => remove(c)} data-testid={`delete-contact-${c.id}`} className="p-1.5 hover:bg-[#FEE2E2] text-[#E11D48]"><Trash size={15} weight="bold" /></button>
                     </div>
@@ -169,6 +161,7 @@ export default function Contacts() {
         </table>
       </div>
 
+      {statementFor && <StatementModal entityId={activeEntityId} contact={statementFor} onClose={() => setStatementFor(null)} />}
       {modal && <ContactModal modal={modal} onClose={() => setModal(null)} onSave={save} />}
     </div>
   );
