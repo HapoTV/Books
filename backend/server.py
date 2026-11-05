@@ -4878,7 +4878,7 @@ async def set_email_automation(entity_id: str, body: EmailAutomationInput, user:
 # ---------------------------------------------------------------------------
 # Customer statements
 # ---------------------------------------------------------------------------
-def _statement_pdf(entity, contact, invs, as_of, cur):
+def _statement_pdf(entity, contact, invs, as_of, cur, activity=None):
     """Branded A4 statement of account: open invoices, ageing summary, banking details."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -4909,7 +4909,9 @@ def _statement_pdf(entity, contact, invs, as_of, cur):
     if logo:
         logo.hAlign = "RIGHT"
     right = ([logo, Spacer(1, 3 * mm)] if logo else []) + [Paragraph("<br/>".join(sup), sup_st)]
-    header = Table([[[Paragraph("STATEMENT", title_st), Paragraph(f"Statement of account as at {as_of}", sub_st)], right]],
+    period = (f"Statement for {activity['start']} to {activity['end']}" if activity
+              else f"Statement of account as at {as_of}")
+    header = Table([[[Paragraph("STATEMENT", title_st), Paragraph(period, sub_st)], right]],
                    colWidths=[95 * mm, W - 95 * mm])
     header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT"),
                                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
@@ -4937,8 +4939,22 @@ def _statement_pdf(entity, contact, invs, as_of, cur):
         total += bal
         rows.append([i["invoice_number"], i.get("issue_date", ""), i.get("due_date", ""), str(od) if od > 0 else "—",
                      fmt(i.get("total", 0)), fmt(i.get("amount_paid", 0)), fmt(bal)])
-    due_box = Table([[Paragraph("TOTAL OUTSTANDING", P("dl", fontName="Helvetica-Bold", fontSize=8, textColor=grey))],
-                     [Paragraph(f"{cur} {fmt(total)}", P("dv", fontName="Helvetica-Bold", fontSize=18, leading=22, textColor=brand))]],
+    rows.append(["", "", "", "", "", "TOTAL", fmt(total)])
+    col_w = [28 * mm, 22 * mm, 22 * mm, 22 * mm, 27 * mm, 25 * mm, 28 * mm]
+    num_from = 3
+    if activity:
+        rows = [["Date", "Type", "Reference", f"Debit {cur}", f"Credit {cur}", f"Balance {cur}"],
+                [activity["start"], "", "Opening balance", "", "", fmt(activity["opening"])]]
+        for ln in activity["lines"]:
+            rows.append([ln["date"], ln["type"], ln["ref"], fmt(ln["debit"]) if ln["debit"] else "",
+                         fmt(ln["credit"]) if ln["credit"] else "", fmt(ln["balance"])])
+        rows.append([activity["end"], "", "Closing balance", fmt(activity["invoiced"]), fmt(activity["received"]),
+                     fmt(activity["closing"])])
+        col_w = [24 * mm, 22 * mm, 50 * mm, 26 * mm, 26 * mm, 26 * mm]
+        num_from = 3
+    box_label, box_val = ("CLOSING BALANCE", activity["closing"]) if activity else ("TOTAL OUTSTANDING", total)
+    due_box = Table([[Paragraph(box_label, P("dl", fontName="Helvetica-Bold", fontSize=8, textColor=grey))],
+                     [Paragraph(f"{cur} {fmt(box_val)}", P("dv", fontName="Helvetica-Bold", fontSize=18, leading=22, textColor=brand))]],
                     colWidths=[W - 95 * mm])
     due_box.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F3F4F6")),
                                  ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6),
@@ -4946,12 +4962,12 @@ def _statement_pdf(entity, contact, invs, as_of, cur):
     party = Table([[Paragraph("<br/>".join(cust), cust_st), due_box]], colWidths=[95 * mm, W - 95 * mm])
     party.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
                                ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
-    rows.append(["", "", "", "", "", "TOTAL", fmt(total)])
-    tbl = Table(rows, colWidths=[28 * mm, 22 * mm, 22 * mm, 22 * mm, 27 * mm, 25 * mm, 28 * mm], repeatRows=1)
+    tbl = Table(rows, colWidths=col_w, repeatRows=1)
     tbl.setStyle(TableStyle([
         ("FONTSIZE", (0, 0), (-1, -1), 8.5), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("BACKGROUND", (0, 0), (-1, 0), brand),
-        ("ALIGN", (3, 0), (-1, -1), "RIGHT"),
+        ("ALIGN", (num_from, 0), (-1, -1), "RIGHT"),
+        *([("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold")] if activity else []),
         ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#F3F3F4")]),
         ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"), ("LINEABOVE", (0, -1), (-1, -1), 1, ink),
         ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
@@ -4967,8 +4983,10 @@ def _statement_pdf(entity, contact, invs, as_of, cur):
     bank = [f"<b>{k}:</b> {entity[f]}" for k, f in [("Account Holder", "bank_account_name"), ("Bank", "bank_name"),
             ("Account Number", "bank_account_number"), ("Branch Code", "bank_branch_code"), ("Account Type", "bank_account_type")]
             if entity.get(f)]
-    elements = [header, Spacer(1, 7 * mm), party, Spacer(1, 8 * mm), tbl, Spacer(1, 8 * mm),
-                Paragraph("<b>Ageing Summary</b>", P("ah", fontSize=9, leading=13)), Spacer(1, 2 * mm), age]
+    elements = [header, Spacer(1, 7 * mm), party, Spacer(1, 8 * mm), tbl]
+    if invs:
+        elements += [Spacer(1, 8 * mm), Paragraph(f"<b>Ageing Summary</b> (unpaid invoices as at {as_of})", P("ah", fontSize=9, leading=13)),
+                     Spacer(1, 2 * mm), age]
     if bank:
         elements += [Spacer(1, 8 * mm), Paragraph("<b>Payment Details</b>", P("bh", fontSize=9, leading=13)),
                      Paragraph("<br/>".join(bank) + "<br/>Please use your invoice number as the payment reference.", small)]
@@ -4991,11 +5009,36 @@ def _statement_pdf(entity, contact, invs, as_of, cur):
     return buf.getvalue()
 
 
-async def _open_invoices(entity_id, contact):
+async def _statement_activity(entity_id, contact, start, end):
+    """Opening balance, dated invoices & payments, and closing balance for a period."""
+    invs = await db.invoices.find({"entity_id": entity_id, "contact_id": contact["id"],
+                                   "status": {"$nin": ["draft", "void"]}, "issue_date": {"$lte": end}},
+                                  {"_id": 0}).to_list(5000)
+    by_id = {i["id"]: i for i in invs}
+    pays = await db.payments.find({"entity_id": entity_id, "contact_id": contact["id"],
+                                   "applied_to": {"$in": list(by_id)}, "date": {"$lte": end}}, {"_id": 0}).to_list(10000)
+    currencies = {i.get("currency") or "ZAR" for i in invs}
+    single = len(currencies) <= 1
+    cur = currencies.pop() if len(currencies) == 1 else "ZAR"
+    conv = lambda amt, inv: money(amt if single else amt * (inv.get("exchange_rate") or 1))
+    events = [(i["issue_date"], 0, "Invoice", i["invoice_number"], conv(i.get("total", 0), i), 0.0) for i in invs]
+    events += [(p["date"], 1, "Payment", f"{by_id[p['applied_to']]['invoice_number']}" + (f" · {p['reference']}" if p.get("reference") else ""),
+                0.0, conv(p["amount"], by_id[p["applied_to"]])) for p in pays]
+    events.sort(key=lambda e: (e[0], e[1]))
+    opening = money(sum(e[4] - e[5] for e in events if e[0] < start))
+    bal, lines = opening, []
+    for d, _, typ, ref, dr, cr in (e for e in events if e[0] >= start):
+        bal = money(bal + dr - cr)
+        lines.append({"date": d, "type": typ, "ref": ref, "debit": dr, "credit": cr, "balance": bal})
+    return {"start": start, "end": end, "opening": opening, "closing": bal, "lines": lines, "cur": cur,
+            "invoiced": money(sum(l["debit"] for l in lines)), "received": money(sum(l["credit"] for l in lines))}
+
+
+async def _open_invoices(entity_id, contact, required=True):
     invs = await db.invoices.find({"entity_id": entity_id, "contact_id": contact["id"],
                                    "status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(1000)
     invs = [i for i in invs if money(i.get("total", 0) - i.get("amount_paid", 0)) > 0]
-    if not invs:
+    if not invs and required:
         raise HTTPException(status_code=400, detail="This customer has no outstanding invoices.")
     invs.sort(key=lambda i: i.get("due_date", ""))
     currencies = {i.get("currency") or "ZAR" for i in invs}
@@ -5007,33 +5050,67 @@ def _statement_filename(contact, today):
     return f"Statement_{safe_name}_{today}.pdf"
 
 
+class StatementEmailInput(BaseModel):
+    to: Optional[EmailStr] = None
+    message: Optional[str] = ""
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+
+
+def _valid_period(start, end):
+    if not start and not end:
+        return None, None
+    try:
+        s, e = date.fromisoformat(start or ""), date.fromisoformat(end or "")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Pick both a start and end date for the statement period.")
+    if s > e:
+        raise HTTPException(status_code=400, detail="The start date must be on or before the end date.")
+    return s.isoformat(), e.isoformat()
+
+
+async def _build_statement(entity_id, contact, start=None, end=None):
+    """Returns (entity, open_invoices, currency, activity|None, pdf_bytes, as_of)."""
+    start, end = _valid_period(start, end)
+    entity = await _fetch_entity(entity_id)
+    today = datetime.now(timezone.utc).date().isoformat()
+    activity = None
+    if start:
+        activity = await _statement_activity(entity_id, contact, start, end)
+        if not activity["lines"] and abs(activity["opening"]) < 0.005:
+            raise HTTPException(status_code=400, detail="No invoices, payments or balance for this customer in that period.")
+        invs, _ = await _open_invoices(entity_id, contact, required=False)
+        cur = activity["cur"]
+    else:
+        invs, cur = await _open_invoices(entity_id, contact)
+    pdf = await asyncio.to_thread(_statement_pdf, entity, contact, invs, today, cur, activity)
+    return entity, invs, cur, activity, pdf, today
+
+
 @api.get("/entities/{entity_id}/contacts/{contact_id}/statement/pdf")
-async def statement_pdf(entity_id: str, contact_id: str, preview: bool = False, user: dict = Depends(current_user)):
+async def statement_pdf(entity_id: str, contact_id: str, preview: bool = False, from_date: Optional[str] = None,
+                        to_date: Optional[str] = None, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id)
     contact = await db.contacts.find_one({"id": contact_id, "entity_id": entity_id}, {"_id": 0})
     if not contact:
         raise HTTPException(status_code=404, detail="Contact not found")
-    invs, cur = await _open_invoices(entity_id, contact)
-    entity = await _fetch_entity(entity_id)
-    today = datetime.now(timezone.utc).date().isoformat()
-    pdf = await asyncio.to_thread(_statement_pdf, entity, contact, invs, today, cur)
+    _, _, _, activity, pdf, today = await _build_statement(entity_id, contact, from_date, to_date)
+    fname = _statement_filename(contact, activity["end"] if activity else today)
     if preview:
         import pymupdf
         def _pages():
             d = pymupdf.open(stream=pdf, filetype="pdf")
             return ["data:image/png;base64," + base64.b64encode(p.get_pixmap(dpi=110).tobytes("png")).decode() for p in d]
-        return {"pages": await asyncio.to_thread(_pages), "filename": _statement_filename(contact, today)}
+        return {"pages": await asyncio.to_thread(_pages), "filename": fname}
     return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'inline; filename="{_statement_filename(contact, today)}"'})
+                             headers={"Content-Disposition": f'inline; filename="{fname}"'})
 
 
-async def _email_statement(entity_id, contact, to=None, message=None):
-    entity = await _fetch_entity(entity_id)
+async def _email_statement(entity_id, contact, to=None, message=None, start=None, end=None):
     recipient = (to or contact.get("email") or "").strip()
     if not recipient:
         raise HTTPException(status_code=400, detail="No email address for this contact. Add one to the contact first.")
-    invs, cur = await _open_invoices(entity_id, contact)
-    today = datetime.now(timezone.utc).date().isoformat()
+    entity, invs, cur, activity, pdf, today = await _build_statement(entity_id, contact, start, end)
     currencies = {i.get("currency") or "ZAR" for i in invs}
     currencies = set() if len(currencies) == 1 else currencies
     rows, total_due = [], 0.0
@@ -5043,40 +5120,63 @@ async def _email_statement(entity_id, contact, to=None, message=None):
         rows.append({"number": i["invoice_number"], "date": i.get("issue_date", ""), "due": i.get("due_date", ""),
                      "total": f"{money(i.get('total', 0)):,.2f}", "balance": f"{bal:,.2f}",
                      "overdue": i.get("due_date", "") < today, "pay_url": await _make_pay_link(entity_id, i)})
-    msg = message or (f"Hi {contact.get('contact_person') or contact['name']},\n\nPlease find below your statement of account "
-                      f"with {entity['name']}. A PDF copy is attached for your records.")
+    greet = f"Hi {contact.get('contact_person') or contact['name']},\n\n"
+    if activity:
+        msg = message or (greet + f"Please find your statement of account with {entity['name']} for {activity['start']} to "
+                          f"{activity['end']}. The full PDF, including every invoice and payment, is attached.")
+        summary = [("Opening balance", f"{activity['opening']:,.2f}"), ("Invoiced", f"{activity['invoiced']:,.2f}"),
+                   ("Payments received", f"{activity['received']:,.2f}")]
+        box = ("CLOSING BALANCE", f"{activity['closing']:,.2f}")
+        as_of = f"{activity['start']} to {activity['end']}"
+        subject = f"Statement of Account ({activity['start']} to {activity['end']}) from {entity['name']}"
+    else:
+        msg = message or (greet + f"Please find below your statement of account with {entity['name']}. "
+                          "A PDF copy is attached for your records.")
+        summary, box, as_of = None, ("TOTAL OUTSTANDING", f"{money(total_due):,.2f}"), today
+        subject = f"Statement of Account from {entity['name']}"
     logo_url = f"{PUBLIC_BASE}/api/public/entities/{entity_id}/logo" if entity.get("logo_path") else None
-    html = render_statement_email(entity["name"], contact["name"], msg, rows, f"{money(total_due):,.2f}", cur, today,
-                                  logo_url=logo_url, accent=_brand_color(entity))
-    pdf = await asyncio.to_thread(_statement_pdf, entity, contact, invs, today, cur)
-    eid = await send_email(to=recipient, subject=f"Statement of Account from {entity['name']}", html=html,
-                           attachment_bytes=pdf, attachment_name=_statement_filename(contact, today))
+    html = render_statement_email(entity["name"], contact["name"], msg, rows, box[1], cur, as_of,
+                                  logo_url=logo_url, accent=_brand_color(entity), box_label=box[0], summary=summary)
+    eid = await send_email(to=recipient, subject=subject, html=html, attachment_bytes=pdf,
+                           attachment_name=_statement_filename(contact, activity["end"] if activity else today))
     await db.contacts.update_one({"id": contact["id"]}, {"$set": {"last_statement_at": datetime.now(timezone.utc).isoformat()}})
-    return recipient, eid, len(rows), money(total_due)
+    return recipient, eid, len(activity["lines"]) if activity else len(rows), activity["closing"] if activity else money(total_due)
 
 
 @api.post("/entities/{entity_id}/contacts/{contact_id}/statement/email")
-async def email_statement(entity_id: str, contact_id: str, body: EmailSendInput, user: dict = Depends(current_user)):
+async def email_statement(entity_id: str, contact_id: str, body: StatementEmailInput, user: dict = Depends(current_user)):
     await require_entity_access(user, entity_id, "bookkeeper")
     contact = await db.contacts.find_one({"id": contact_id, "entity_id": entity_id}, {"_id": 0})
     if not contact:
         raise HTTPException(status_code=404, detail="Contact not found")
-    recipient, eid, count, total = await _email_statement(entity_id, contact, body.to, body.message or None)
-    await _audit(entity_id, user, "email", "contacts", contact_id, contact["name"], f"Statement ({count} invoices) emailed to {recipient}")
-    return {"ok": True, "to": recipient, "email_id": eid, "invoice_count": count, "total_due": total}
+    recipient, eid, count, total = await _email_statement(entity_id, contact, body.to, body.message or None,
+                                                          body.from_date, body.to_date)
+    period = f" for {body.from_date} to {body.to_date}" if body.from_date else ""
+    await _audit(entity_id, user, "email", "contacts", contact_id, contact["name"], f"Statement{period} emailed to {recipient}")
+    return {"ok": True, "to": recipient, "email_id": eid, "line_count": count, "total_due": total,
+            "period": bool(body.from_date)}
+
+
+def _last_month_range(today):
+    last_end = today.replace(day=1) - timedelta(days=1)
+    return last_end.replace(day=1).isoformat(), last_end.isoformat()
 
 
 async def _run_monthly_statements():
     sent = 0
+    start, end = _last_month_range(datetime.now(timezone.utc).date())
     for ent in await db.entities.find({"auto_statements": True}, {"_id": 0, "id": 1}).to_list(100):
-        open_ids = await db.invoices.distinct("contact_id", {"entity_id": ent["id"], "status": {"$in": ["sent", "partial"]}})
-        for c in await db.contacts.find({"id": {"$in": open_ids}, "email": {"$nin": [None, ""]}}, {"_id": 0}).to_list(3000):
+        ids = await db.invoices.distinct("contact_id", {"entity_id": ent["id"], "status": {"$nin": ["draft", "void"]},
+                                                       "issue_date": {"$lte": end}})
+        for c in await db.contacts.find({"id": {"$in": ids}, "email": {"$nin": [None, ""]}}, {"_id": 0}).to_list(3000):
             try:
-                await _email_statement(ent["id"], c)
+                await _email_statement(ent["id"], c, start=start, end=end)
                 sent += 1
+            except HTTPException:
+                continue
             except Exception as e:
                 logger.error("Statement failed for %s: %s", c.get("name"), e)
-    logger.info("Monthly statements sent: %d", sent)
+    logger.info("Monthly statements sent: %d (%s to %s)", sent, start, end)
 
 
 @api.post("/cron/customer-statements")

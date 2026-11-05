@@ -235,7 +235,8 @@ def _cta(url, label, accent, primary=True):
 
 def render_statement_email(entity_name: str, contact_name: str, message: str, rows: list,
                            total_due: str, currency: str, as_of: str,
-                           logo_url: str = None, accent: str = "#002FA7") -> str:
+                           logo_url: str = None, accent: str = "#002FA7",
+                           box_label: str = "TOTAL OUTSTANDING", summary: list = None) -> str:
     """Customer statement: open invoices table with per-invoice pay links.
     rows = [{number, date, due, total, balance, overdue, pay_url}]."""
     safe_msg = escape(message or "").replace("\n", "<br/>")
@@ -252,19 +253,29 @@ def render_statement_email(entity_name: str, contact_name: str, message: str, ro
                  f'<td style="{td};text-align:right">{escape(r["total"])}</td>'
                  f'<td style="{td};text-align:right;font-weight:700">{escape(r["balance"])}</td>'
                  f'<td style="{td};text-align:right">{pay}</td></tr>')
+    summary_html = "".join(
+        f'<tr><td style="padding:8px 0;border-top:1px solid #EEF1F6;font-family:{_EMAIL_FONT};font-size:13px;color:#667085">'
+        f'{escape(k)}</td><td style="padding:8px 0;border-top:1px solid #EEF1F6;font-family:{_EMAIL_FONT};font-size:13px;'
+        f'color:#0B0B0F;font-weight:700;text-align:right">{escape(currency)} {escape(v)}</td></tr>' for k, v in (summary or []))
+    summary_tbl = (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:-8px 0 20px">'
+                   f'{summary_html}</table>') if summary else ""
+    open_tbl = (
+        (f'<div style="font-family:{_EMAIL_FONT};font-size:11px;font-weight:700;letter-spacing:1.4px;color:#98A2B3;'
+         f'margin-bottom:4px">UNPAID INVOICES</div>' if summary else "")
+        + f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
+        f'<tr><th {th}>INVOICE</th><th {th}>DUE</th><th {th}>TOTAL</th><th {th}>BALANCE</th><th {th}></th></tr>'
+        f'{body}</table>') if rows else ""
     inner = (
         f'<h1 style="margin:0 0 6px;font-family:{_EMAIL_FONT};font-size:22px;font-weight:800;'
         f'color:#0B0B0F;letter-spacing:-0.5px">Statement of Account</h1>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:13px;color:#98A2B3;margin-bottom:16px">'
-        f'{escape(contact_name)} &middot; as at {escape(as_of)}</div>'
+        f'{escape(contact_name)} &middot; {escape(as_of if " to " in as_of else "as at " + as_of)}</div>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">{safe_msg}</div>'
         f'<div style="margin:22px 0;background:#F7F8FA;border:1px solid #EEF1F6;border-radius:12px;padding:18px 20px">'
-        f'<div style="font-family:{_EMAIL_FONT};font-size:11px;font-weight:700;letter-spacing:1.4px;color:#98A2B3">TOTAL OUTSTANDING</div>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:11px;font-weight:700;letter-spacing:1.4px;color:#98A2B3">{escape(box_label)}</div>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:28px;font-weight:800;color:{accent};margin-top:4px">'
         f'{escape(currency)} {escape(total_due)}</div></div>'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
-        f'<tr><th {th}>INVOICE</th><th {th}>DUE</th><th {th}>TOTAL</th><th {th}>BALANCE</th><th {th}></th></tr>'
-        f'{body}</table>')
+        f'{summary_tbl}{open_tbl}')
     return _email_wrap(entity_name, logo_url, inner, preheader=f"Statement from {entity_name}", accent=accent)
 
 
