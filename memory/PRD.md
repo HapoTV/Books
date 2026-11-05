@@ -145,4 +145,15 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **Redesigned email templates**: shared modern shell (`_email_wrap`) — soft-grey canvas, rounded white card, accent header with brand + "ACCOUNTS" tag, prominent CTA button, tidy meta table, footer with the accounts contact + security note. Used by both `render_email` (invoices/quotes/bills) and the new `render_otp_email` (login codes). Passes the `_assert_safe_email` gate; both verified live via Resend.
 - **Sender**: emails send From `Hapo Group Accounts <noreply@hapohub.co.za>` via the owner's Resend account (`RESEND_API_KEY`, `EMAIL_FROM_EMAIL`), Reply-To accounts@hapogroup.co.za, and CC accounts@hapogroup.co.za on client-facing mail (`EMAIL_CC`) — CC suppressed on OTP codes and self-CC avoided. Managed-sender fallback retained.
 
+### Stage 21 (2026-11-05, iteration_19) — statements, reminder cadence, brand accents, Paystack (dormant)
+- **Brand accents**: invoice/quote/reminder/statement emails use each entity's `brand_color` (Settings → Brand Colour) as accent.
+- **Customer statements**: `POST /entities/{id}/contacts/{cid}/statement/email` (Receipt button on customer rows in Contacts) — table of open invoices, total outstanding, overdue highlight. Monthly cron `customer-statements` (`0 6 1 * *` UTC = 8am SAST on the 1st) for entities with `auto_statements`; idempotent via `cron_runs`.
+- **Reminder cadence**: `_run_payment_reminders` only for entities with `auto_reminders`; sends highest reached 7/14/30-day stage once, tracked in `invoices.reminder_stages_sent`; stage-specific copy.
+- **Settings → Customer Emails card**: per-company toggles (`PUT /entities/{id}/email-automation`) + online-payments status.
+- **Paystack Pay now (BUILT, DORMANT)**: `_make_pay_link` → `GET /api/public/pay/{token}` initializes Paystack (ZAR only) → `/pay/result` page verifies via `GET /api/public/pay/verify/{ref}`; webhook `POST /api/paystack/webhook` (HMAC sha512). Auto-posts payment to GL 1000 via `_apply_invoice_payment` (refactored out of record_payment). Activates only when `PAYSTACK_SECRET_KEY` is set — user will add later. Register webhook URL `{FRONTEND_URL}/api/paystack/webhook` in Paystack dashboard.
+
+## Backlog
+- P0: Add PAYSTACK_SECRET_KEY + register webhook, then test Pay now end-to-end.
+- P2: Intercompany elimination, asset revaluation, FIFO costing, low-stock digest, 2FA enhancements; split server.py into routers.
+
 - dumile@hapogroup.co.za / Hapo@2026 (owner, all 7 entities) — 2FA DISABLED. See test_credentials.md.

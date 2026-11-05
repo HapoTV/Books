@@ -1,0 +1,34 @@
+{
+  "summary": "Tested email automation (Settings toggles), manual and monthly customer statements, the 7/14/30-day reminder schedule, both cron endpoints, brand accent colour in emails, and the refactored invoice payment code. Backend pytest: 11/11 passed (tests/test_iter19_email_automation_cloud.py) using the Hapo Cloud Solutions entity, sending only to delivered@resend.dev. UI checks via Playwright: the Customer Emails card toggles persist after reload, the online-payments status shows 'not connected', the statement button appears on customer rows only (on hover) and shows a confirm prompt then a toast with the invoice count, the no-outstanding error toast shows, and /pay/result?error=settled shows 'Already paid'. All passed.",
+  "backend_issues": {"critical": [], "minor": [
+    {"endpoint": "/api/cron/payment-reminders", "issue": "No run lock or X-Webhook-Id de-duplication, unlike customer-statements. Two cron calls that overlap could both read the same invoice before reminder_stages_sent is written and send the reminder twice."},
+    {"endpoint": "_apply_invoice_payment", "issue": "amount_paid is calculated from an invoice snapshot read earlier and then $set, instead of an atomic $inc with an outstanding-balance guard. Two payments at the same time (e.g. a manual payment plus a Paystack webhook) could overwrite each other or overpay."}
+  ]},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Contacts", "issues": ["Statement confirm uses the browser's native window.confirm instead of an in-app shadcn AlertDialog (same as delete)", "A search with no matches shows 'No contacts yet.' instead of a 'no matches' message"]},
+      {"screen": "Global toasts", "issues": ["The top-right Sonner toast covers the header user name/email area"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter19_email_automation_cloud.py", "/app/test_reports/pytest/iter19.xml"],
+  "action_items": [
+    "(Minor) Add an X-Webhook-Id or lock check to /api/cron/payment-reminders",
+    "(Minor) Make invoice payment updates atomic ($inc plus a filter on the outstanding balance)",
+    "(Minor) Replace window.confirm on the statement send with a shadcn AlertDialog",
+    "Make sure the external cron is registered to call /api/cron/customer-statements on the 1st and /api/cron/payment-reminders daily. There is no in-process scheduler."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 5789 lines. It should be split into routers (email/statements/paystack/crons).",
+    "In _email_statement, the currencies.pop()/len(currencies)==0 logic works but is hard to follow. With mixed currencies the rows show foreign-currency balances while total_due is converted to ZAR. Consider labelling the row currency.",
+    "_run_payment_reminders and _run_monthly_statements fetch at most 100 entities / 5000 invoices with no paging. Fine for now."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter19_email_automation_cloud.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "Created TEST_I19_* and TEST_UI_* contacts and invoices (all delivered@resend.dev) in Cloud and Electronics, and deleted all of them by id afterwards. The cleanup ran update_many on entities setting auto_reminders/auto_statements to false on all 7 entities. That added explicit false fields to entities that had no such field before (same meaning). The final check found 0 entities with either flag on. One Hapo Electronics auto_statements toggle was flipped on and back off in the UI (writes audit entries).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Cloud's only real open invoice is INV000017 (Classic Oriental, real email, due 2026-11-25). Never turn on auto_statements for Cloud and then trigger the statements cron. Server date is Nov 2026. A login in the UI ignores localStorage hapo_entity, so switch entity with entity-switcher-button. Paystack was not tested (key absent, online-status enabled:false).",
+  "test_credentials": "dumile@hapogroup.co.za / Hapo@2026 (worked, no 2FA)"
+}
