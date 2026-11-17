@@ -33,6 +33,7 @@ import {
   ShoppingCart,
   UploadSimple,
   Trash,
+  CaretDown,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
@@ -85,10 +86,37 @@ const NAV_SECTIONS = [
   ] },
 ];
 
+const GROUP_SECTION = {
+  label: "Group",
+  accent: true,
+  items: [{ to: "/consolidation", label: "Consolidation", icon: Bank }],
+};
+
+const sectionStorageKey = (label) => `hapo_sidebar_collapsed_${label.toLowerCase()}`;
+
+function getCollapsedSections() {
+  return [...NAV_SECTIONS, GROUP_SECTION].reduce((collapsed, section) => {
+    if (section.label) {
+      collapsed[section.label] = localStorage.getItem(sectionStorageKey(section.label)) === "true";
+    }
+    return collapsed;
+  }, {});
+}
+
 export function Layout({ children }) {
   const { user, logout, activeEntity } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [collapsedSections, setCollapsedSections] = React.useState(getCollapsedSections);
+
+  const toggleSection = (label) => {
+    const collapsed = !collapsedSections[label];
+    localStorage.setItem(sectionStorageKey(label), String(collapsed));
+    setCollapsedSections((current) => ({ ...current, [label]: collapsed }));
+  };
+  const navSections = activeEntity?.entity_type === "holding"
+    ? [...NAV_SECTIONS, GROUP_SECTION]
+    : NAV_SECTIONS;
 
   const initials = (user?.full_name || user?.email || "U")
     .split(" ")
@@ -140,49 +168,57 @@ export function Layout({ children }) {
         {/* Sidebar */}
         <aside className="w-56 shrink-0 min-h-[calc(100vh-4rem)] bg-white border-r border-[#E4E4E7] py-6 hidden md:block overflow-y-auto">
           <nav className="flex flex-col gap-0.5 px-3">
-            {NAV_SECTIONS.map((section, si) => (
-              <div key={si} className={si > 0 ? "mt-4" : ""}>
-                {section.label && (
-                  <div className="px-3 pb-1 text-[10px] uppercase tracking-widest text-[#A1A1AA] font-semibold">{section.label}</div>
-                )}
-                {section.items.map((n) => {
-                  const active = location.pathname === n.to || location.pathname.startsWith(n.to + "/");
-                  const Icon = n.icon;
-                  return (
-                    <Link
-                      key={n.to}
-                      to={n.to}
-                      data-testid={`nav-${n.label.toLowerCase().replace(/ & /g, "-").replace(/ /g, "-")}`}
-                      className={`flex items-center gap-3 px-3 py-2 text-sm font-medium transition-colors duration-150 border-l-2 ${
-                        active
-                          ? "bg-[#F4F4F5] border-[#002FA7] text-[#002FA7]"
-                          : "border-transparent text-[#52525B] hover:bg-[#F8F9FA]"
+            {navSections.map((section, si) => {
+              const isCollapsed = Boolean(collapsedSections[section.label]);
+              const sectionId = `nav-section-${section.label?.toLowerCase() || "dashboard"}`;
+              return (
+                <div key={section.label || "dashboard"} className={si > 0 ? "mt-4" : ""}>
+                  {section.label && (
+                    <button
+                      type="button"
+                      data-testid={`nav-section-${section.label.toLowerCase()}`}
+                      aria-expanded={!isCollapsed}
+                      aria-controls={`${sectionId}-items`}
+                      onClick={() => toggleSection(section.label)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 pb-1 text-left text-[10px] uppercase tracking-widest font-semibold hover:text-[#52525B] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#002FA7] ${
+                        section.accent ? "text-[#002FA7]" : "text-[#A1A1AA]"
                       }`}
                     >
-                      <Icon size={17} weight={active ? "fill" : "regular"} />
-                      {n.label}
-                    </Link>
-                  );
-                })}
-              </div>
-            ))}
-            {activeEntity?.entity_type === "holding" && (
-              <div className="mt-4">
-                <div className="px-3 pb-1 text-[10px] uppercase tracking-widest text-[#002FA7] font-semibold">Group</div>
-                <Link
-                  to="/consolidation"
-                  data-testid="nav-consolidation"
-                  className={`flex items-center gap-3 px-3 py-2 text-sm font-medium transition-colors duration-150 border-l-2 ${
-                    location.pathname.startsWith("/consolidation")
-                      ? "bg-[#EEF2FF] border-[#002FA7] text-[#002FA7]"
-                      : "border-transparent text-[#002FA7] hover:bg-[#F8F9FA]"
-                  }`}
-                >
-                  <Bank size={17} weight="fill" />
-                  Consolidation
-                </Link>
-              </div>
-            )}
+                      {section.label}
+                      <CaretDown
+                        size={14}
+                        weight="bold"
+                        className={`shrink-0 transition-transform duration-150 ${isCollapsed ? "-rotate-90" : ""}`}
+                      />
+                    </button>
+                  )}
+                  <div id={`${sectionId}-items`} hidden={isCollapsed}>
+                    {section.items.map((n) => {
+                      const active = location.pathname === n.to || location.pathname.startsWith(n.to + "/");
+                      const Icon = n.icon;
+                      const linkStyle = section.accent
+                        ? active
+                          ? "bg-[#EEF2FF] border-[#002FA7] text-[#002FA7]"
+                          : "border-transparent text-[#002FA7] hover:bg-[#F8F9FA]"
+                        : active
+                          ? "bg-[#F4F4F5] border-[#002FA7] text-[#002FA7]"
+                          : "border-transparent text-[#52525B] hover:bg-[#F8F9FA]";
+                      return (
+                        <Link
+                          key={n.to}
+                          to={n.to}
+                          data-testid={`nav-${n.label.toLowerCase().replace(/ & /g, "-").replace(/ /g, "-")}`}
+                          className={`flex items-center gap-3 px-3 py-2 text-sm font-medium transition-colors duration-150 border-l-2 ${linkStyle}`}
+                        >
+                          <Icon size={17} weight={section.accent || active ? "fill" : "regular"} />
+                          {n.label}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </nav>
           {activeEntity && (
             <Link to="/settings" className="mt-8 mx-3 p-3 border border-[#E4E4E7] bg-[#F8F9FA] hover:border-[#002FA7] transition-colors duration-150 flex items-center gap-3" data-testid="active-entity-card">
