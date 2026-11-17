@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { FilePdf, FileXls, TrendUp, TrendDown } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 export default function ProfitLoss() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -18,11 +19,11 @@ export default function ProfitLoss() {
       .then((r) => { setData(r.data); setLoading(false); });
   }, [activeEntityId, dateFrom, dateTo]);
 
-  const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/reports/profit-loss/export?format=${format}&date_from=${dateFrom}&date_to=${dateTo}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `profit_loss.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/reports/profit-loss/export`,
+    `profit_loss.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format, date_from: dateFrom, date_to: dateTo }
+  );
 
   const comp = data?.has_prior;
 

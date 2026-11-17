@@ -4,6 +4,7 @@ import client, { zar, zarPlain, formatApiErrorDetail } from "../api";
 import { useNavigate, useParams } from "react-router-dom";
 import { Plus, Trash, ArrowLeft, FloppyDisk, CheckCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { calculateDocumentTotals } from "../lib/documentTotals";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const plusDays = (d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
@@ -69,10 +70,7 @@ export default function BillEditor() {
   const addLine = () => setLines((ls) => [...ls, blankLine()]);
   const removeLine = (key) => setLines((ls) => (ls.length <= 1 ? ls : ls.filter((l) => l.key !== key)));
 
-  const rateOf = (id2) => taxRates.find((t) => t.id === id2)?.rate_percent || 0;
-  const subtotal = lines.reduce((s, l) => s + (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0), 0);
-  const taxTotal = lines.reduce((s, l) => { const net = (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0); return s + net * rateOf(l.tax_rate_id) / 100; }, 0);
-  const total = subtotal + taxTotal;
+  const { subtotal, taxTotal, total } = calculateDocumentTotals(lines, taxRates);
 
   const build = (status) => ({
     contact_id: contactId, issue_date: issueDate, due_date: dueDate, reference, status,

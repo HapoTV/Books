@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { zar, formatApiErrorDetail } from "../api";
+import client, { zar } from "../api";
 import { FilePdf, FileXls, Package } from "@phosphor-icons/react";
-import { toast } from "sonner";
+import { downloadFile } from "../lib/downloadFile";
 
 export default function ReorderReport() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -19,15 +19,11 @@ export default function ReorderReport() {
   };
   useEffect(load, [activeEntityId]);
 
-  const exportFile = async (format) => {
-    try {
-      const res = await client.get(`/entities/${activeEntityId}/reports/reorder/export`, { params: { format }, responseType: "blob" });
-      const url = window.URL.createObjectURL(new Blob([res.data]));
-      const a = document.createElement("a");
-      a.href = url; a.download = `reorder-report.${format === "excel" ? "xlsx" : "pdf"}`; a.click();
-      window.URL.revokeObjectURL(url);
-    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/reports/reorder/export`,
+    `reorder-report.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format }
+  );
 
   return (
     <div className="p-8">

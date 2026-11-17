@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar, formatApiErrorDetail } from "../api";
+import client, { zar, formatApiErrorDetail } from "../api";
 import { Link, useNavigate } from "react-router-dom";
 import { Plus, FilePdf, PaperPlaneTilt, CheckCircle, XCircle, ArrowRight, FunnelSimple, Trash, EnvelopeSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { EmailComposeModal } from "../components/EmailComposeModal";
+import { downloadFile } from "../lib/downloadFile";
 
 const STATUS = ["all", "draft", "sent", "accepted", "declined", "invoiced"];
 
@@ -25,11 +26,10 @@ export default function Quotes() {
   };
   useEffect(load, [activeEntityId, status]);
 
-  const openPdf = (q) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/quotes/${q.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((b) => { const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `${q.quote_number}.pdf`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1500); });
-  };
+  const openPdf = (q) => downloadFile(
+    `/entities/${activeEntityId}/quotes/${q.id}/pdf`,
+    `${q.quote_number}.pdf`
+  );
   const act = async (q, action, msg) => {
     try { await client.post(`/entities/${activeEntityId}/quotes/${q.id}/${action}`); toast.success(msg); load(); }
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }

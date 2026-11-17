@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import client, { formatApiErrorDetail } from "../api";
 import { toast } from "sonner";
 import { Plus, Trash } from "@phosphor-icons/react";
+import { calculateDocumentTotals } from "../lib/documentTotals";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyLine = () => ({ description: "", quantity: 1, unit_price: 0, account_id: "", tax_rate_id: null, product_id: null });
@@ -49,14 +50,7 @@ export default function OrderEditorModal({ type, entityId, order, contacts, acco
     });
   };
 
-  const total = useMemo(
-    () => lines.reduce((s, l) => {
-      const net = (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0);
-      const rate = taxRates.find((t) => t.id === l.tax_rate_id);
-      return s + net + net * ((rate?.rate_percent || 0) / 100);
-    }, 0),
-    [lines, taxRates]
-  );
+  const { total } = useMemo(() => calculateDocumentTotals(lines, taxRates), [lines, taxRates]);
 
   const submit = async (status) => {
     if (!contactId) { toast.error(isPurchase ? "Choose a supplier" : "Choose a customer"); return; }

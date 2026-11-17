@@ -134,6 +134,26 @@ def money(v) -> float:
     return round(float(v or 0), 2)
 
 
+def _line_amounts(quantity, unit_price, rate_percent):
+    net = money(quantity * unit_price)
+    return net, money(net * rate_percent / 100)
+
+
+def _document_total(lines, tax_rates):
+    subtotal = 0.0
+    tax_total = 0.0
+    for line in lines:
+        rate = tax_rates.get(line.get("tax_rate_id"), 0)
+        net, tax = _line_amounts(
+            line.get("quantity", 1) or 0,
+            line.get("unit_price", 0) or 0,
+            rate or 0,
+        )
+        subtotal += net
+        tax_total += tax
+    return money(money(subtotal) + money(tax_total))
+
+
 # ---------------------------------------------------------------------------
 # Auth endpoints
 # ---------------------------------------------------------------------------
@@ -948,10 +968,9 @@ async def _compute_invoice(entity_id: str, lines: List[InvoiceLineInput]):
     for l in lines:
         if l.account_id not in accounts:
             raise HTTPException(status_code=400, detail="Invalid revenue account on a line")
-        net = money(l.quantity * l.unit_price)
         rate = rates.get(l.tax_rate_id)
         rate_pct = rate["rate_percent"] if rate else 0.0
-        tax = money(net * rate_pct / 100)
+        net, tax = _line_amounts(l.quantity, l.unit_price, rate_pct)
         subtotal += net
         tax_total += tax
         computed.append({
@@ -1619,10 +1638,9 @@ async def _compute_bill(entity_id: str, lines):
     for l in lines:
         if l.account_id not in accounts:
             raise HTTPException(status_code=400, detail="Invalid expense account on a line")
-        net = money(l.quantity * l.unit_price)
         rate = rates.get(l.tax_rate_id)
         rate_pct = rate["rate_percent"] if rate else 0.0
-        tax = money(net * rate_pct / 100)
+        net, tax = _line_amounts(l.quantity, l.unit_price, rate_pct)
         subtotal += net
         tax_total += tax
         computed.append({
@@ -3385,9 +3403,13 @@ async def _run_due_recurring():
 async def _recurring_with_meta(entity_id: str):
     recs = await db.recurring_invoices.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
     contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    rates = {
+        r["id"]: r.get("rate_percent", 0)
+        for r in await db.tax_rates.find({"entity_id": entity_id}).to_list(100)
+    }
     for r in recs:
         r["contact_name"] = contacts.get(r["contact_id"], {}).get("name", "—")
-        r["total"] = money(sum((l.get("quantity", 1) or 0) * (l.get("unit_price", 0) or 0) for l in r["lines"]))
+        r["total"] = _document_total(r["lines"], rates)
     recs.sort(key=lambda r: r.get("next_run_date", ""), reverse=False)
     return recs
 
@@ -3606,9 +3628,13 @@ async def _run_due_recurring_bills():
 async def _recurring_bills_with_meta(entity_id: str):
     recs = await db.recurring_bills.find({"entity_id": entity_id}, {"_id": 0}).to_list(5000)
     contacts = {c["id"]: c for c in await db.contacts.find({"entity_id": entity_id}).to_list(3000)}
+    rates = {
+        r["id"]: r.get("rate_percent", 0)
+        for r in await db.tax_rates.find({"entity_id": entity_id}).to_list(100)
+    }
     for r in recs:
         r["contact_name"] = contacts.get(r["contact_id"], {}).get("name", "—")
-        r["total"] = money(sum((l.get("quantity", 1) or 0) * (l.get("unit_price", 0) or 0) for l in r["lines"]))
+        r["total"] = _document_total(r["lines"], rates)
     recs.sort(key=lambda r: r.get("next_run_date", ""))
     return recs
 
@@ -4661,14 +4687,6 @@ async def asset_disposals_export(entity_id: str, format: str = Query("pdf"), dat
 async def root():
     return {"message": "Hapo Books API", "status": "ok"}
 
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 # ---------------------------------------------------------------------------
 # Email delivery — quotes, invoices & payment reminders (Resend)
@@ -6031,3 +6049,21 @@ async def on_shutdown():
 
 
 app.include_router(api)
+
+cors_origins = {"http://localhost:3000", "http://127.0.0.1:3000"}
+if PUBLIC_BASE:
+    cors_origins.add(PUBLIC_BASE)
+cors_origins.update(
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+)
+
+# Wrap FastAPI so CORS headers are also applied to unhandled error responses.
+app = CORSMiddleware(
+    app=app,
+    allow_origins=sorted(cors_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)

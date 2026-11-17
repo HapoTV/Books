@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { FilePdf, FileXls } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 export default function AssetDisposals() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -20,10 +21,14 @@ export default function AssetDisposals() {
   }, [activeEntityId, from, to]);
 
   const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    const qs = `format=${format}${from ? `&date_from=${from}` : ""}${to ? `&date_to=${to}` : ""}`;
-    fetch(`${API}/entities/${activeEntityId}/reports/asset-disposals/export?${qs}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `asset_disposals.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
+    const params = { format };
+    if (from) params.date_from = from;
+    if (to) params.date_to = to;
+    return downloadFile(
+      `/entities/${activeEntityId}/reports/asset-disposals/export`,
+      `asset_disposals.${format === "excel" ? "xlsx" : "pdf"}`,
+      params
+    );
   };
 
   const t = data?.totals || {};

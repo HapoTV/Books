@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { Link, useNavigate } from "react-router-dom";
 import { Plus, FilePdf, FileXls, FunnelSimple, CaretRight } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 export default function Journals() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -31,18 +32,14 @@ export default function Journals() {
   useEffect(load, [activeEntityId, dateFrom, dateTo, status]);
 
   const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    let url = `${API}/entities/${activeEntityId}/export/journal-entries?format=${format}`;
-    if (dateFrom) url += `&date_from=${dateFrom}`;
-    if (dateTo) url += `&date_to=${dateTo}`;
-    fetch(url, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob())
-      .then((blob) => {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `journal_entries.${format === "excel" ? "xlsx" : "pdf"}`;
-        a.click();
-      });
+    const params = { format };
+    if (dateFrom) params.date_from = dateFrom;
+    if (dateTo) params.date_to = dateTo;
+    return downloadFile(
+      `/entities/${activeEntityId}/export/journal-entries`,
+      `journal_entries.${format === "excel" ? "xlsx" : "pdf"}`,
+      params
+    );
   };
 
   return (

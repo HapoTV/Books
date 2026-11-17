@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar, formatApiErrorDetail } from "../api";
+import client, { zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
 import { Plus, FilePdf, PaperPlaneTilt, Money, XCircle, FunnelSimple, UploadSimple, EnvelopeSimple, BellRinging } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { EmailComposeModal } from "../components/EmailComposeModal";
+import { downloadFile } from "../lib/downloadFile";
 
 const STATUS = ["all", "draft", "sent", "partial", "paid", "void"];
 
@@ -35,11 +36,10 @@ export default function Invoices() {
       .then((r) => setBanks(r.data.filter((a) => a.account_subtype === "bank" || a.account_subtype === "cash")));
   }, [activeEntityId]);
 
-  const openPdf = (inv) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/invoices/${inv.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((b) => { const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `${inv.invoice_number}.pdf`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1500); });
-  };
+  const openPdf = (inv) => downloadFile(
+    `/entities/${activeEntityId}/invoices/${inv.id}/pdf`,
+    `${inv.invoice_number}.pdf`
+  );
 
   const send = async (inv) => {
     try { await client.post(`/entities/${activeEntityId}/invoices/${inv.id}/send`); toast.success(`${inv.invoice_number} sent & posted to ledger`); load(); }

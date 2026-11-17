@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { FilePdf, FileXls, CheckCircle, Warning } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 export default function BalanceSheet() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -16,11 +17,11 @@ export default function BalanceSheet() {
       .then((r) => { setData(r.data); setLoading(false); });
   }, [activeEntityId, asOf]);
 
-  const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/reports/balance-sheet/export?format=${format}&as_of=${asOf}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `balance_sheet.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/reports/balance-sheet/export`,
+    `balance_sheet.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format, as_of: asOf }
+  );
 
   const comp = data?.has_prior;
 

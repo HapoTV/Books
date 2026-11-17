@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, formatApiErrorDetail } from "../api";
+import client, { formatApiErrorDetail } from "../api";
 import { Plus, PencilSimple, Trash, DownloadSimple, MagnifyingGlass, FileXls, FilePdf, UploadSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { downloadFile } from "../lib/downloadFile";
 
 const TYPES = ["asset", "liability", "equity", "revenue", "expense"];
 const TYPE_COLOR = {
@@ -71,18 +72,11 @@ export default function Accounts() {
     }
   };
 
-  const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    const url = `${API}/entities/${activeEntityId}/export/accounts?format=${format}`;
-    fetch(url, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob())
-      .then((blob) => {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `chart_of_accounts.${format === "excel" ? "xlsx" : "pdf"}`;
-        a.click();
-      });
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/export/accounts`,
+    `chart_of_accounts.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format }
+  );
 
   const parseCsv = (text) => {
     const lines = text.split(/\r?\n/).filter((l) => l.trim());

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { CheckCircle, Warning, FilePdf, FileXls } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 const TYPE_COLOR = { asset: "#002FA7", liability: "#52525B", equity: "#A1A1AA", revenue: "#009951", expense: "#E11D48" };
 
@@ -18,11 +19,11 @@ export default function TrialBalance() {
       .then((r) => { setData(r.data); setLoading(false); });
   }, [activeEntityId, asOf]);
 
-  const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/reports/trial-balance/export?format=${format}&as_of=${asOf}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `trial_balance.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/reports/trial-balance/export`,
+    `trial_balance.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format, as_of: asOf }
+  );
 
   return (
     <div className="p-8">

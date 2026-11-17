@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, formatApiErrorDetail } from "../api";
+import client, { formatApiErrorDetail } from "../api";
 import { Plus, FilePdf, ArrowBendUpRight, XCircle, PencilSimple, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import OrderEditorModal from "../components/OrderEditorModal";
+import { downloadFile } from "../lib/downloadFile";
 
 const STATUS = ["all", "draft", "sent", "invoiced", "cancelled"];
 
@@ -51,11 +52,10 @@ export default function SalesOrders() {
     try { await client.delete(`/entities/${activeEntityId}/sales-orders/${o.id}`); toast.success("Deleted"); load(); }
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
   };
-  const openPdf = (o) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/sales-orders/${o.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((b) => window.open(URL.createObjectURL(b), "_blank"));
-  };
+  const openPdf = (o) => downloadFile(
+    `/entities/${activeEntityId}/sales-orders/${o.id}/pdf`,
+    `${o.order_number}.pdf`
+  );
 
   return (
     <div className="p-8">

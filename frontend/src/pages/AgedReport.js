@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { FilePdf, FileXls } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 // Reusable aged report for both receivables and payables
 export function AgedReport({ kind }) {
@@ -23,11 +24,11 @@ export function AgedReport({ kind }) {
       .then((r) => { setData(r.data); setLoading(false); });
   }, [activeEntityId, asOf, endpoint]);
 
-  const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/reports/${endpoint}/export?format=${format}&as_of=${asOf}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${endpoint}.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/reports/${endpoint}/export`,
+    `${endpoint}.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format, as_of: asOf }
+  );
 
   const cols = [["current", "Current"], ["d30", "1–30 days"], ["d60", "31–60 days"], ["d90", "61–90 days"], ["d90plus", "90+ days"]];
 

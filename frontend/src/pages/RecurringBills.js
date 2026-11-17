@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
 import { Plus, Trash, Play, Pause, ArrowsClockwise } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { calculateDocumentTotals } from "../lib/documentTotals";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -121,9 +122,7 @@ function NewRecurringBillModal({ entityId, onClose, onDone }) {
   const updateLine = (key, field, value) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [field]: value } : l)));
   const addLine = () => setLines((ls) => [...ls, blankLine()]);
   const removeLine = (key) => setLines((ls) => (ls.length <= 1 ? ls : ls.filter((l) => l.key !== key)));
-  const rateOf = (id) => taxRates.find((t) => t.id === id)?.rate_percent || 0;
-  const subtotal = lines.reduce((s, l) => s + (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0), 0);
-  const taxTotal = lines.reduce((s, l) => { const net = (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0); return s + net * rateOf(l.tax_rate_id) / 100; }, 0);
+  const { subtotal, taxTotal, total } = calculateDocumentTotals(lines, taxRates);
 
   const save = async () => {
     if (!contactId) return toast.error("Select a supplier");
@@ -190,7 +189,7 @@ function NewRecurringBillModal({ entityId, onClose, onDone }) {
               <div className="w-56 space-y-1 text-sm">
                 <div className="flex justify-between"><span className="text-[#52525B]">Subtotal</span><span className="tabular">{zar(subtotal)}</span></div>
                 <div className="flex justify-between"><span className="text-[#52525B]">VAT</span><span className="tabular">{zar(taxTotal)}</span></div>
-                <div className="flex justify-between font-chivo font-bold text-base border-t border-[#E4E4E7] pt-1 text-[#002FA7]"><span>Total</span><span className="tabular" data-testid="recurring-bill-total">{zar(subtotal + taxTotal)}</span></div>
+                <div className="flex justify-between font-chivo font-bold text-base border-t border-[#E4E4E7] pt-1 text-[#002FA7]"><span>Total</span><span className="tabular" data-testid="recurring-bill-total">{zar(total)}</span></div>
               </div>
             </div>
           </div>

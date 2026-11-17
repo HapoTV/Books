@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar } from "../api";
+import client, { zar } from "../api";
 import { FilePdf, FileXls, ArrowDown, ArrowUp } from "@phosphor-icons/react";
+import { downloadFile } from "../lib/downloadFile";
 
 export default function CashFlow() {
   const { activeEntityId, activeEntity } = useAuth();
@@ -18,11 +19,11 @@ export default function CashFlow() {
       .then((r) => { setData(r.data); setLoading(false); });
   }, [activeEntityId, dateFrom, dateTo]);
 
-  const exportFile = (format) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/reports/cash-flow/export?format=${format}&date_from=${dateFrom}&date_to=${dateTo}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `cash_flow.${format === "excel" ? "xlsx" : "pdf"}`; a.click(); });
-  };
+  const exportFile = (format) => downloadFile(
+    `/entities/${activeEntityId}/reports/cash-flow/export`,
+    `cash_flow.${format === "excel" ? "xlsx" : "pdf"}`,
+    { format, date_from: dateFrom, date_to: dateTo }
+  );
 
   const sections = data ? [["Operating Activities", data.operating], ["Investing Activities", data.investing], ["Financing Activities", data.financing]] : [];
 

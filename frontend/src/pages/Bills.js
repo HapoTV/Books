@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import client, { API, zar, formatApiErrorDetail } from "../api";
+import client, { zar, formatApiErrorDetail } from "../api";
 import { Link } from "react-router-dom";
 import { Plus, CheckCircle, Money, XCircle, FunnelSimple, FilePdf, Sparkle, Camera, Paperclip } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import AiBillImportModal from "../components/AiBillImportModal";
 import ScanReceiptModal from "../components/ScanReceiptModal";
 import CameraCaptureModal from "../components/CameraCaptureModal";
+import { downloadFile } from "../lib/downloadFile";
 
 const STATUS = ["all", "draft", "awaiting", "partial", "paid", "void"];
 
@@ -100,15 +101,21 @@ export default function Bills() {
     catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
   };
   const openPdf = (b) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/bills/${b.id}/pdf`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => window.open(URL.createObjectURL(blob), "_blank"));
+    return downloadFile(
+      `/entities/${activeEntityId}/bills/${b.id}/pdf`,
+      `${b.bill_number}.pdf`
+    );
   };
-  const viewReceipt = (b) => {
-    const token = localStorage.getItem("hapo_token");
-    fetch(`${API}/entities/${activeEntityId}/receipts/file?key=${encodeURIComponent(b.receipt_key)}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" })
-      .then((r) => r.blob()).then((blob) => window.open(URL.createObjectURL(blob), "_blank"))
-      .catch(() => toast.error("Could not open the receipt."));
+  const viewReceipt = async (b) => {
+    try {
+      const { data } = await client.get(`/entities/${activeEntityId}/receipts/file`, {
+        params: { key: b.receipt_key },
+        responseType: "blob",
+      });
+      window.open(URL.createObjectURL(data), "_blank");
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not open the receipt.");
+    }
   };
 
   return (
