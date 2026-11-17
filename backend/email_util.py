@@ -1,4 +1,4 @@
-"""Emergent-managed Resend email helper with the required safety gate."""
+"""Resend email helper with the required safety gate."""
 import os
 import re
 import base64
@@ -12,9 +12,7 @@ from fastapi import HTTPException
 
 logger = logging.getLogger("hapo.email")
 
-EMAIL_BASE_URL = "https://integrations.emergentagent.com"  # constant — do NOT env
-EMAIL_KEY = os.environ.get("EMERGENT_EMAIL_KEY", "")
-EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Hapo Group")
+EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Hapo Books")
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
 EMAIL_FROM_EMAIL = os.environ.get("EMAIL_FROM_EMAIL")
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
@@ -112,35 +110,15 @@ async def _send_via_resend(to, subject, html, reply, cc_list, attachment_bytes, 
 async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
                      attachment_bytes: bytes = None, attachment_name: str = None, cc: bool = True) -> str:
     _assert_safe_email(subject, html)
+    if not RESEND_API_KEY or not EMAIL_FROM_EMAIL:
+        raise HTTPException(
+            status_code=503,
+            detail="Resend email is not configured. Set RESEND_API_KEY and EMAIL_FROM_EMAIL.",
+        )
     reply = reply_to or EMAIL_REPLY_TO
-    # cc keeps the accounts inbox copied on client-facing mail; suppressed (cc=False)
-    # for sensitive one-to-one mail like login OTP codes.
     cc_list = [EMAIL_CC] if (cc and EMAIL_CC and EMAIL_CC != to) else None
-    # Preferred: the owner's own verified domain (real From = noreply@hapohub.co.za).
-    # Falls back to the managed sender so email keeps working if Resend is misconfigured.
-    if RESEND_API_KEY and EMAIL_FROM_EMAIL:
-        try:
-            return await _send_via_resend(to, subject, html, reply, cc_list, attachment_bytes, attachment_name)
-        except httpx.HTTPStatusError as e:
-            logger.error(f"Resend send failed ({e.response.status_code}) {e.response.text}; falling back to managed sender")
-        except Exception as e:
-            logger.error(f"Resend send error: {e}; falling back to managed sender")
-    payload = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
-    if reply:
-        payload["contact_email"] = reply
-    if cc_list:
-        payload["cc"] = cc_list
-    if attachment_bytes and attachment_name:
-        payload["attachments"] = [{
-            "filename": attachment_name,
-            "content": base64.b64encode(attachment_bytes).decode("ascii"),
-        }]
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(f"{EMAIL_BASE_URL}/api/v1/email/send",
-                                     headers={"X-Email-Key": EMAIL_KEY}, json=payload)
-        resp.raise_for_status()
-        return resp.json().get("id")
+        return await _send_via_resend(to, subject, html, reply, cc_list, attachment_bytes, attachment_name)
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
         logger.error(f"Email send failed: {code} {e.response.text}")
@@ -149,9 +127,9 @@ async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
         if code == 422:
             raise HTTPException(status_code=400, detail="The recipient email address looks undeliverable.")
         raise HTTPException(status_code=502, detail="Failed to send email — please try again.")
-    except Exception as e:
+    except httpx.RequestError as e:
         logger.error(f"Email send error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to send email.")
+        raise HTTPException(status_code=502, detail="Failed to send email through Resend.") from e
 
 
 _EMAIL_FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"

@@ -4,21 +4,26 @@ import sys
 import time
 import uuid
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 import requests
 from dotenv import dotenv_values
-from pymongo import MongoClient
+from postgres_test_store import PostgresTestDatabase
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL").rstrip("/")
-ENV = dotenv_values("/app/backend/.env")
+ENV = dotenv_values(Path(__file__).resolve().parents[1] / ".env")
+ENV.update(os.environ)
+BASE_URL = (ENV.get("REACT_APP_BACKEND_URL") or "").rstrip("/")
 CRON = ENV.get("WEBHOOK_CRON_SECRET")
+DATABASE_URL = ENV.get("SUPABASE_DB_URL") or ENV.get("DATABASE_URL")
+if not BASE_URL or not DATABASE_URL:
+    pytest.skip("Cloud integration tests require REACT_APP_BACKEND_URL and SUPABASE_DB_URL.", allow_module_level=True)
 OWNER = {"email": "dumile@hapogroup.co.za", "password": "Hapo@2026"}
 ELEC = "5313db7f-91dd-4479-a500-f28b287297ad"   # auto_reminders will be toggled on here (no real open invoices)
 CLOUD = "ebf0468e-196c-4630-b16f-6ce96e987118"  # auto_reminders stays off
 TEST_TO = "delivered@resend.dev"
 
-mdb = MongoClient(ENV["MONGO_URL"])[ENV["DB_NAME"]]
+mdb = PostgresTestDatabase(DATABASE_URL)
 CREATED = {"contacts": [], "invoices": []}
 
 
@@ -78,7 +83,7 @@ def _invoice(h, eid, cid, days_overdue, send=True, amount=100.0):
 # --- unit: reminder cadence logic
 class TestDueStage:
     def test_due_stage(self):
-        sys.path.insert(0, "/app/backend")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from server import _due_stage
         t = date(2026, 1, 31)
         d = lambda n: {"due_date": (t - timedelta(days=n)).isoformat()}

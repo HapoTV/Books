@@ -24,7 +24,6 @@ from typing import List, Optional
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Request, Response, Query, UploadFile, File, Header
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import StreamingResponse, RedirectResponse
-from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
 from bson import ObjectId
 
@@ -38,15 +37,12 @@ from auth import (
 from seed_data import HAPO_ENTITIES, STANDARD_COA
 from storage import init_storage, put_object, get_object, APP_NAME
 from email_util import send_email, render_email, render_otp_email, render_statement_email
+from database import db
 
 # ---------------------------------------------------------------------------
 # DB setup
 # ---------------------------------------------------------------------------
-mongo_url = os.environ["MONGO_URL"]
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ["DB_NAME"]]
-
-app = FastAPI(title="Hapo Group Accounting Platform")
+app = FastAPI(title="Hapo Books")
 api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
@@ -4663,7 +4659,7 @@ async def asset_disposals_export(entity_id: str, format: str = Query("pdf"), dat
 
 @api.get("/")
 async def root():
-    return {"message": "Hapo Group Accounting API", "status": "ok"}
+    return {"message": "Hapo Books API", "status": "ok"}
 
 
 app.add_middleware(
@@ -4675,7 +4671,7 @@ app.add_middleware(
 )
 
 # ---------------------------------------------------------------------------
-# Email delivery — quotes, invoices & payment reminders (Emergent Resend)
+# Email delivery — quotes, invoices & payment reminders (Resend)
 # ---------------------------------------------------------------------------
 class EmailSendInput(BaseModel):
     to: Optional[EmailStr] = None
@@ -6020,6 +6016,7 @@ async def seed():
 
 @app.on_event("startup")
 async def on_startup():
+    await db.connect()
     await seed()
     try:
         init_storage()
@@ -6030,7 +6027,7 @@ async def on_startup():
 
 @app.on_event("shutdown")
 async def on_shutdown():
-    client.close()
+    await db.close()
 
 
 app.include_router(api)

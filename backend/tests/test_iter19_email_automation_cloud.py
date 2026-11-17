@@ -4,20 +4,25 @@ import sys
 import time
 import uuid
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 import requests
 from dotenv import dotenv_values
-from pymongo import MongoClient
+from postgres_test_store import PostgresTestDatabase
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL").rstrip("/")
-ENV = dotenv_values("/app/backend/.env")
+ENV = dotenv_values(Path(__file__).resolve().parents[1] / ".env")
+ENV.update(os.environ)
+BASE_URL = (ENV.get("REACT_APP_BACKEND_URL") or "").rstrip("/")
 CRON = ENV.get("WEBHOOK_CRON_SECRET")
+DATABASE_URL = ENV.get("SUPABASE_DB_URL") or ENV.get("DATABASE_URL")
+if not BASE_URL or not DATABASE_URL:
+    pytest.skip("Cloud integration tests require REACT_APP_BACKEND_URL and SUPABASE_DB_URL.", allow_module_level=True)
 OWNER = {"email": "dumile@hapogroup.co.za", "password": "Hapo@2026"}
 CLOUD = "ebf0468e-196c-4630-b16f-6ce96e987118"
 ELEC = "5313db7f-91dd-4479-a500-f28b287297ad"
 TEST_TO = "delivered@resend.dev"
-mdb = MongoClient(ENV["MONGO_URL"])[ENV["DB_NAME"]]
+mdb = PostgresTestDatabase(DATABASE_URL)
 CREATED = {"contacts": [], "invoices": []}
 
 
@@ -81,7 +86,7 @@ def _safe_only_cloud_reminders():
 
 class TestBrandAccent:
     def test_render_accent(self):
-        sys.path.insert(0, "/app/backend")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from email_util import render_email, render_statement_email
         from server import _brand_color
         assert _brand_color({"brand_color": "#FF5500"}) == "#FF5500"

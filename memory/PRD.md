@@ -6,7 +6,7 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 ## Architecture
 - **Frontend**: React 19 + Tailwind, Chivo/IBM Plex Sans, Phosphor icons, Recharts. Swiss/high-contrast (Klein blue #002FA7). Per-entity brand accent via `--brand` CSS var.
 - **Backend**: FastAPI, REST under `/api`. `server.py` (routes, ~2400 lines — monolithic, split later), `auth.py` (JWT), `seed_data.py`, `storage.py` (Emergent object storage).
-- **Database**: MongoDB (motor).
+- **Database**: Supabase PostgreSQL via SQLAlchemy async/asyncpg. The initial compatibility schema uses one JSONB-backed PostgreSQL table per former MongoDB collection; normalization and foreign-key constraints remain follow-up work.
 - **Auth**: JWT email/password (bcrypt), token in localStorage `hapo_token` + cookies. RBAC per entity: owner/admin/accountant/bookkeeper/viewer.
 - **Currency**: ZAR for all entities.
 - **Scheduling**: Platform cron via `.emergent/crons.yml`; cron endpoints secured by `WEBHOOK_CRON_SECRET` (backend/.env).
@@ -83,7 +83,7 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - **P0 Prior-Year Financials Import**: opening balances per company.
 
 ### Stage 12 batch ✅ (2026-06) — Email delivery, reminders, import-as-draft, manual entry
-- **Email Quotes & Invoices**: Emergent-managed Resend (`email_util.py`, gate + `send_email` + `render_email`). Routes `POST /entities/{id}/invoices/{id}/email`, `/quotes/{id}/email`, `/invoices/{id}/reminder` — editable message (plain text, escaped into branded HTML template), recipient defaults to contact email, branded PDF attached. `EmailComposeModal.js` + envelope/bell buttons on Invoices & Quotes rows. From-name = "Hapo Group" (EMAIL_FROM_NAME). Verified via delivered@resend.dev.
+- **Email Quotes & Invoices (historical setup)**: At this stage, email used the Emergent-managed Resend integration. Routes `POST /entities/{id}/invoices/{id}/email`, `/quotes/{id}/email`, `/invoices/{id}/reminder` support an editable message in a branded template, with the recipient defaulting to the contact email. The current implementation sends through the Hapo Books Resend account only; the Emergent email fallback was removed in November 2026. See `backend/email_util.py`.
 - **Payment Reminders**: manual bell button on sent/partial invoices + scheduled `POST /api/cron/payment-reminders` (daily 07:00 in crons.yml) emailing overdue invoices' contacts.
 - **Import-as-draft**: CSV invoice import now stages every row as DRAFT (approve→send to post). Nothing hits the ledger until reviewed.
 - **Manual past invoices**: optional Invoice # field on New Invoice + back-dated issue date.
@@ -138,12 +138,12 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 
 ### Stage 19 (2026-06) — branding + custom email sender
 - **Web app branding**: `public/index.html` title → "Hapo Group Accounts" (+ description); replaces the Emergent name on the browser tab.
-- **Custom email sender (own domain)**: `email_util.send_email` now sends via the owner's **own Resend account** from `accounts@hapogroup.co.za` (`EMAIL_FROM_EMAIL` + `RESEND_API_KEY` in backend .env), display name "Hapo Group Accounts", Reply-To accounts@hapogroup.co.za. Falls back to the Emergent managed sender if Resend fails, so email never breaks.
-- ⚠️ BLOCKER (user-side): the supplied Resend key returns 403 "not authorized to send from hapogroup.co.za". User must ensure the API key has Full/all-domain sending access AND hapogroup.co.za is Verified in the SAME Resend team as the key. Until fixed, emails go out via the managed fallback sender.
+- **Custom email sender (historical setup)**: This stage added the owner's Resend account and domain settings. At that time, the code fell back to the Emergent sender when Resend failed. That fallback has since been removed; the current code sends through Resend only and reports sending errors instead of switching providers.
+- **Historical setup blocker**: The Resend key initially could not send from the intended domain. This was later resolved by configuring and verifying `mail.hapohub.co.za` in the user's Resend account.
 
 ### Stage 20 (2026-06) — redesigned emails + Resend sender/CC
 - **Redesigned email templates**: shared modern shell (`_email_wrap`) — soft-grey canvas, rounded white card, accent header with brand + "ACCOUNTS" tag, prominent CTA button, tidy meta table, footer with the accounts contact + security note. Used by both `render_email` (invoices/quotes/bills) and the new `render_otp_email` (login codes). Passes the `_assert_safe_email` gate; both verified live via Resend.
-- **Sender**: emails send From `Hapo Group Accounts <noreply@hapohub.co.za>` via the owner's Resend account (`RESEND_API_KEY`, `EMAIL_FROM_EMAIL`), Reply-To accounts@hapogroup.co.za, and CC accounts@hapogroup.co.za on client-facing mail (`EMAIL_CC`) — CC suppressed on OTP codes and self-CC avoided. Managed-sender fallback retained.
+- **Sender (historical setup)**: This stage configured the owner's Resend sender, Reply-To, and optional CC. The managed-sender fallback described at the time was later removed; the current implementation uses Resend only.
 
 ### Stage 21 (2026-11-05, iteration_19) — statements, reminder cadence, brand accents, Paystack (dormant)
 - **Brand accents**: invoice/quote/reminder/statement emails use each entity's `brand_color` (Settings → Brand Colour) as accent.
