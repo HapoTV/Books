@@ -49,28 +49,14 @@ export default function Settings() {
 }
 
 function TwoFactorSection({ user }) {
-  const [enabled, setEnabled] = useState(!!user?.twofa_enabled);
-  const [busy, setBusy] = useState(false);
-  const toggle = async () => {
-    setBusy(true);
-    try {
-      const { data } = await client.post("/auth/2fa/toggle", { enabled: !enabled });
-      setEnabled(data.twofa_enabled);
-      toast.success(data.twofa_enabled ? "Two-factor authentication enabled" : "Two-factor authentication disabled");
-    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
-    finally { setBusy(false); }
-  };
   return (
     <div className="border border-[#E4E4E7] bg-white p-6 mb-4" data-testid="twofa-section">
       <div className="flex items-center gap-2">
         <ShieldCheck size={18} weight="bold" className="text-[#002FA7]" />
         <span className="font-chivo font-bold text-lg tracking-tight">Two-Factor Authentication</span>
-        <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 border ${enabled ? "border-[#009951] text-[#009951]" : "border-[#E4E4E7] text-[#A1A1AA]"}`} data-testid="twofa-status">{enabled ? "On" : "Off"}</span>
+        <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 border border-[#009951] text-[#009951]" data-testid="twofa-status">Required</span>
       </div>
-      <p className="text-xs text-[#52525B] mt-1">When on, we email a 6-digit code to <b>{user?.email}</b> each time you sign in — an extra layer of security for your account.</p>
-      <button onClick={toggle} disabled={busy} data-testid="twofa-toggle" className={`mt-4 text-sm font-semibold px-4 py-2 transition-colors duration-150 disabled:opacity-50 ${enabled ? "border border-[#E4E4E7] hover:bg-[#FEE2E2] hover:text-[#E11D48]" : "bg-[#002FA7] hover:bg-[#00227A] text-white"}`}>
-        {busy ? "Saving…" : enabled ? "Turn off 2FA" : "Turn on 2FA"}
-      </button>
+      <p className="text-xs text-[#52525B] mt-1">A 6-digit code is sent to <b>{user?.email}</b> every time you sign in. Email verification is required for all accounts.</p>
     </div>
   );
 }

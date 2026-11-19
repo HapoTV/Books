@@ -114,9 +114,14 @@ export function Layout({ children }) {
     localStorage.setItem(sectionStorageKey(label), String(collapsed));
     setCollapsedSections((current) => ({ ...current, [label]: collapsed }));
   };
-  const navSections = activeEntity?.entity_type === "holding"
+  const companySections = activeEntity?.entity_type === "holding"
     ? [...NAV_SECTIONS, GROUP_SECTION]
     : NAV_SECTIONS;
+  const navSections = companySections
+    .map((section) => section.label === "Admin" && !user?.is_super_admin
+      ? { ...section, items: section.items.filter((item) => item.to !== "/team") }
+      : section)
+    .filter((section) => section.items.length > 0);
 
   const initials = (user?.full_name || user?.email || "U")
     .split(" ")

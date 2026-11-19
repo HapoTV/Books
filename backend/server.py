@@ -18,6 +18,7 @@ import re
 import secrets
 import hashlib
 import tempfile
+from urllib.parse import quote, urlsplit
 from datetime import datetime, timezone, date, timedelta
 from typing import List, Optional
 
@@ -36,7 +37,11 @@ from auth import (
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
 from storage import init_storage, put_object, get_object, APP_NAME
-from email_util import send_email, render_email, render_otp_email, render_statement_email
+from email_util import (
+    send_email, render_email, render_invitation_email, render_otp_email,
+    render_password_reset_otp_email,
+    render_statement_email,
+)
 from database import db
 
 # ---------------------------------------------------------------------------
@@ -52,17 +57,12 @@ ROLE_RANK = {"viewer": 1, "bookkeeper": 2, "accountant": 3, "admin": 4, "owner":
 WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
 PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
 PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
+INVITATION_EXPIRY_DAYS = 7
 
 
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
-class RegisterInput(BaseModel):
-    email: EmailStr
-    password: str
-    full_name: str
-
-
 class LoginInput(BaseModel):
     email: EmailStr
     password: str
@@ -73,8 +73,28 @@ class TwoFAVerifyInput(BaseModel):
     code: str
 
 
+class PasswordResetRequestInput(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetInput(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=6)
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+
 class TwoFAToggleInput(BaseModel):
     enabled: bool
+
+
+class InvitationTokenInput(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+
+
+class AcceptInvitationInput(InvitationTokenInput):
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
 
 
 class AccountInput(BaseModel):
@@ -117,6 +137,8 @@ async def user_role_for_entity(user_id: str, entity_id: str) -> Optional[str]:
 
 
 async def require_entity_access(user: dict, entity_id: str, min_role: str = "viewer") -> str:
+    if user.get("is_super_admin") is True:
+        return "owner"
     role = await user_role_for_entity(user["id"], entity_id)
     if not role:
         raise HTTPException(status_code=403, detail="No access to this entity")
@@ -158,25 +180,125 @@ def _document_total(lines, tax_rates):
 # Auth endpoints
 # ---------------------------------------------------------------------------
 @api.post("/auth/register")
-async def register(body: RegisterInput, response: Response):
-    email = body.email.lower().strip()
-    if await db.users.find_one({"email": email}):
-        raise HTTPException(status_code=400, detail="Email already registered")
-    doc = {
-        "email": email,
-        "full_name": body.full_name,
-        "password_hash": hash_password(body.password),
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    res = await db.users.insert_one(doc)
-    uid = str(res.inserted_id)
-    # New self-registered users get viewer role on all entities by default
-    entities = await db.entities.find({}, {"_id": 0}).to_list(100)
-    for e in entities:
-        await db.user_entity_roles.insert_one({"user_id": uid, "entity_id": e["id"], "role": "viewer"})
-    access, refresh = create_access_token(uid, email), create_refresh_token(uid)
-    set_auth_cookies(response, access, refresh)
-    return {"id": uid, "email": email, "full_name": body.full_name, "access_token": access}
+async def register():
+    raise HTTPException(
+        status_code=403,
+        detail="Public registration is disabled. Ask a Super Admin for an invitation.",
+    )
+
+
+def _invitation_link(token: str, request_origin: Optional[str] = None) -> str:
+    if PUBLIC_BASE:
+        parts = urlsplit(PUBLIC_BASE)
+        if parts.scheme != "https" or not parts.netloc or parts.query or parts.fragment:
+            raise HTTPException(
+                status_code=503,
+                detail="Invitations require FRONTEND_URL to be configured as the public HTTPS app URL.",
+            )
+        base = PUBLIC_BASE
+    else:
+        parts = urlsplit(request_origin or "")
+        try:
+            local_port = parts.port
+        except ValueError:
+            local_port = None
+        is_local_origin = (
+            parts.scheme == "http"
+            and parts.hostname in {"localhost", "127.0.0.1", "::1"}
+            and local_port is not None
+            and parts.username is None
+            and parts.password is None
+            and parts.path in ("", "/")
+            and not parts.query
+            and not parts.fragment
+        )
+        if not is_local_origin:
+            raise HTTPException(
+                status_code=503,
+                detail="Set FRONTEND_URL to the public HTTPS app URL, or send the invite from the local app.",
+            )
+        base = f"{parts.scheme}://{parts.netloc}"
+    return f"{base.rstrip('/')}/#invite={quote(token, safe='')}"
+
+
+async def _pending_invitation(token: str):
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    invitation = await db.users.find_one({
+        "invitation_token_hash": token_hash,
+        "invitation_status": "pending",
+    })
+    if not invitation:
+        raise HTTPException(status_code=400, detail="This invitation is invalid or has already been used.")
+
+    try:
+        expires_at = datetime.fromisoformat(invitation["invitation_expires_at"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="This invitation is invalid or has expired.") from exc
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) >= expires_at:
+        await db.users.update_one(
+            {"_id": invitation["_id"], "invitation_status": "pending"},
+            {
+                "$set": {"invitation_status": "expired"},
+                "$unset": {"invitation_token_hash": "", "invitation_expires_at": ""},
+            },
+        )
+        raise HTTPException(status_code=410, detail="This invitation has expired. Ask a Super Admin to send another.")
+    return invitation
+
+
+@api.post("/auth/invites/validate")
+async def validate_invitation(body: InvitationTokenInput):
+    invitation = await _pending_invitation(body.token)
+    return {"email": invitation["email"], "full_name": invitation.get("full_name", "")}
+
+
+def _validate_password_policy(password: str):
+    if not (
+        re.search(r"[A-Z]", password)
+        and re.search(r"[0-9]", password)
+        and re.search(r"[^A-Za-z0-9\s]", password)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Password must include at least one uppercase letter, one number, and one special character.",
+        )
+
+
+@api.post("/auth/invites/accept")
+async def accept_invitation(body: AcceptInvitationInput):
+    if body.password != body.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+    _validate_password_policy(body.password)
+
+    invitation = await _pending_invitation(body.token)
+    token_hash = hashlib.sha256(body.token.encode()).hexdigest()
+    now = datetime.now(timezone.utc).isoformat()
+    result = await db.users.update_one(
+        {
+            "_id": invitation["_id"],
+            "invitation_token_hash": token_hash,
+            "invitation_status": "pending",
+        },
+        {
+            "$set": {
+                "password_hash": hash_password(body.password),
+                "invitation_status": "accepted",
+                "invitation_accepted_at": now,
+                "twofa_enabled": True,
+            },
+            "$unset": {
+                "invitation_token_hash": "",
+                "invitation_expires_at": "",
+            },
+        },
+    )
+    if not result.matched_count:
+        raise HTTPException(status_code=400, detail="This invitation is invalid or has already been used.")
+
+    await _issue_login_otp(invitation["email"])
+    return {"twofa_required": True, "email": invitation["email"]}
 
 
 async def _issue_login_otp(email: str):
@@ -185,35 +307,63 @@ async def _issue_login_otp(email: str):
     expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
     await db.otp_codes.delete_many({"email": email})
     await db.otp_codes.insert_one({"email": email, "code_hash": code_hash, "expires_at": expires,
-                                   "attempts": 0, "created_at": datetime.now(timezone.utc).isoformat()})
+                                   "attempts": 0, "purpose": "login",
+                                   "created_at": datetime.now(timezone.utc).isoformat()})
     html = render_otp_email(code, minutes=10)
-    try:
-        await send_email(to=email, subject="Your Hapo Group login code", html=html, cc=False)
-    except Exception as e:
-        logger.error("OTP email send failed for %s: %s", email, e)
+    await send_email(to=email, subject="Your Hapo Group login code", html=html, cc=False)
+
+
+async def _issue_password_reset_otp(email: str) -> bool:
+    previous = await db.otp_codes.find_one({"email": email})
+    if previous and previous.get("purpose") == "password_reset":
+        try:
+            created_at = datetime.fromisoformat(previous["created_at"])
+            if datetime.now(timezone.utc) - created_at < timedelta(seconds=60):
+                return False
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    code = f"{secrets.randbelow(1000000):06d}"
+    now = datetime.now(timezone.utc)
+    await db.otp_codes.delete_many({"email": email})
+    await db.otp_codes.insert_one({
+        "email": email,
+        "code_hash": hashlib.sha256(code.encode()).hexdigest(),
+        "expires_at": (now + timedelta(minutes=10)).isoformat(),
+        "attempts": 0,
+        "purpose": "password_reset",
+        "created_at": now.isoformat(),
+    })
+    await send_email(
+        to=email,
+        subject="Reset your Hapo Books password",
+        html=render_password_reset_otp_email(code, minutes=10),
+        cc=False,
+    )
+    return True
 
 
 @api.post("/auth/login")
 async def login(body: LoginInput, response: Response):
     email = body.email.lower().strip()
     user = await db.users.find_one({"email": email})
-    if not user or not verify_password(body.password, user["password_hash"]):
+    if not user or not user.get("password_hash") or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    uid = str(user["_id"])
-    if user.get("twofa_enabled"):
-        await _issue_login_otp(email)
-        return {"twofa_required": True, "email": email}
-    access, refresh = create_access_token(uid, email), create_refresh_token(uid)
-    set_auth_cookies(response, access, refresh)
-    return {"id": uid, "email": email, "full_name": user.get("full_name"), "access_token": access}
+    await _issue_login_otp(email)
+    return {"twofa_required": True, "email": email}
 
 
 @api.post("/auth/2fa/verify")
 async def verify_2fa(body: TwoFAVerifyInput, response: Response):
     email = body.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if not user or not user.get("password_hash"):
+        raise HTTPException(status_code=401, detail="Invalid email or verification code.")
     rec = await db.otp_codes.find_one({"email": email})
     if not rec:
         raise HTTPException(status_code=400, detail="No code was requested. Please sign in again.")
+    if rec.get("purpose", "login") != "login":
+        raise HTTPException(status_code=400, detail="No sign-in code was requested. Please sign in again.")
     if datetime.now(timezone.utc) > datetime.fromisoformat(rec["expires_at"]):
         await db.otp_codes.delete_many({"email": email})
         raise HTTPException(status_code=400, detail="That code has expired. Please sign in again.")
@@ -224,17 +374,94 @@ async def verify_2fa(body: TwoFAVerifyInput, response: Response):
         await db.otp_codes.update_one({"email": email}, {"$inc": {"attempts": 1}})
         raise HTTPException(status_code=401, detail="Incorrect code. Please try again.")
     await db.otp_codes.delete_many({"email": email})
-    user = await db.users.find_one({"email": email})
     uid = str(user["_id"])
-    access, refresh = create_access_token(uid, email), create_refresh_token(uid)
+    access, refresh = create_access_token(
+        uid, email, token_version=user.get("token_version", 0)
+    ), create_refresh_token(uid)
     set_auth_cookies(response, access, refresh)
-    return {"id": uid, "email": email, "full_name": user.get("full_name"), "access_token": access}
+    return {
+        "id": uid, "email": email, "full_name": user.get("full_name"),
+        "is_super_admin": user.get("is_super_admin") is True,
+        "twofa_enabled": True, "access_token": access,
+    }
+
+
+@api.post("/auth/password/forgot")
+async def request_password_reset(body: PasswordResetRequestInput):
+    email = body.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if user and user.get("password_hash"):
+        await _issue_password_reset_otp(email)
+    return {
+        "message": "If an account exists for that email, a verification code has been sent."
+    }
+
+
+@api.post("/auth/password/reset")
+async def reset_password(body: PasswordResetInput, response: Response):
+    email = body.email.lower().strip()
+    if body.password != body.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+    _validate_password_policy(body.password)
+    if not re.fullmatch(r"[0-9]{6}", body.code):
+        raise HTTPException(status_code=400, detail="Enter the 6-digit code from your email.")
+
+    user = await db.users.find_one({"email": email})
+    rec = await db.otp_codes.find_one({"email": email})
+    if not user or not user.get("password_hash") or not rec or rec.get("purpose") != "password_reset":
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired. Request a new code.")
+    if datetime.now(timezone.utc) > datetime.fromisoformat(rec["expires_at"]):
+        await db.otp_codes.delete_many({"email": email})
+        raise HTTPException(status_code=400, detail="The reset code has expired. Request a new code.")
+    if rec.get("attempts", 0) >= 5:
+        await db.otp_codes.delete_many({"email": email})
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Request a new code.")
+    submitted_hash = hashlib.sha256(body.code.encode()).hexdigest()
+    if not hmac.compare_digest(submitted_hash, rec["code_hash"]):
+        await db.otp_codes.update_one({"email": email}, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=401, detail="The reset code is incorrect.")
+
+    consumed = await db.otp_codes.delete_one({
+        "email": email,
+        "purpose": "password_reset",
+        "code_hash": rec["code_hash"],
+    })
+    if not consumed.deleted_count:
+        raise HTTPException(status_code=400, detail="The reset code is invalid or has already been used.")
+
+    uid = str(user["_id"])
+    now = datetime.now(timezone.utc).isoformat()
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {"password_hash": hash_password(body.password), "password_changed_at": now},
+            "$inc": {"token_version": 1},
+        },
+    )
+    await db.otp_codes.delete_many({"email": email})
+    await db.audit_log.insert_one({
+        "id": str(uuid.uuid4()),
+        "entity_id": None,
+        "user_id": uid,
+        "user_name": user.get("full_name") or email,
+        "action": "password_reset",
+        "table_name": "users",
+        "record_id": uid,
+        "label": email,
+        "detail": "Password reset using email verification code.",
+        "timestamp": now,
+    })
+    response.delete_cookie("access_token", path="/", secure=True, httponly=True, samesite="none")
+    response.delete_cookie("refresh_token", path="/", secure=True, httponly=True, samesite="none")
+    return {"ok": True, "message": "Password updated. Sign in with your new password."}
 
 
 @api.post("/auth/2fa/toggle")
 async def toggle_2fa(body: TwoFAToggleInput, user: dict = Depends(current_user)):
-    await db.users.update_one({"_id": ObjectId(user["id"])}, {"$set": {"twofa_enabled": bool(body.enabled)}})
-    return {"twofa_enabled": bool(body.enabled)}
+    if not body.enabled:
+        raise HTTPException(status_code=400, detail="Email OTP verification is mandatory and cannot be disabled.")
+    await db.users.update_one({"_id": ObjectId(user["id"])}, {"$set": {"twofa_enabled": True}})
+    return {"twofa_enabled": True, "mandatory": True}
 
 
 @api.post("/auth/logout")
@@ -246,6 +473,7 @@ async def logout(response: Response, user: dict = Depends(current_user)):
 
 @api.get("/auth/me")
 async def me(user: dict = Depends(current_user)):
+    user["twofa_enabled"] = True
     return user
 
 
@@ -254,9 +482,13 @@ async def me(user: dict = Depends(current_user)):
 # ---------------------------------------------------------------------------
 @api.get("/entities")
 async def list_entities(user: dict = Depends(current_user)):
-    roles = await db.user_entity_roles.find({"user_id": user["id"]}).to_list(100)
-    role_map = {r["entity_id"]: r["role"] for r in roles}
-    entities = await db.entities.find({"id": {"$in": list(role_map.keys())}}, {"_id": 0}).to_list(100)
+    if user.get("is_super_admin") is True:
+        entities = await db.entities.find({}, {"_id": 0}).to_list(100)
+        role_map = {e["id"]: "owner" for e in entities}
+    else:
+        roles = await db.user_entity_roles.find({"user_id": user["id"]}).to_list(100)
+        role_map = {r["entity_id"]: r["role"] for r in roles}
+        entities = await db.entities.find({"id": {"$in": list(role_map.keys())}}, {"_id": 0}).to_list(100)
     for e in entities:
         e["role"] = role_map.get(e["id"])
         e["has_logo"] = bool(e.get("logo_path"))
@@ -845,15 +1077,19 @@ class PaymentInput(BaseModel):
 
 class InviteInput(BaseModel):
     email: EmailStr
-    full_name: str
-    password: str
-    roles: List[dict] = []  # [{entity_id, role}]
+    full_name: Optional[str] = None
+    roles: List[dict] = Field(default_factory=list)  # [{entity_id, role}]
 
 
 class RoleInput(BaseModel):
     user_id: str
     entity_id: str
     role: str
+
+
+class SuperAdminInput(BaseModel):
+    user_id: str
+    is_super_admin: bool
 
 
 async def _account_by_code(entity_id: str, code: str):
@@ -1534,11 +1770,11 @@ async def import_accounts(entity_id: str, body: CoaImportInput, user: dict = Dep
 # ------------------------- Team & Access -------------------------
 @api.get("/team/users")
 async def team_users(user: dict = Depends(current_user)):
-    # Only users who are owner/admin on at least one entity may view the team
-    my_roles = await db.user_entity_roles.find({"user_id": user["id"]}).to_list(100)
-    if not any(r["role"] in ("owner", "admin") for r in my_roles):
-        raise HTTPException(status_code=403, detail="Only owners/admins can view the team")
-    users = await db.users.find({}, {"password_hash": 0}).to_list(1000)
+    if user.get("is_super_admin") is not True:
+        raise HTTPException(status_code=403, detail="Only Super Admins can view the team")
+    users = await db.users.find(
+        {}, {"password_hash": 0, "invitation_token_hash": 0}
+    ).to_list(1000)
     all_roles = await db.user_entity_roles.find({}).to_list(5000)
     roles_by_user = {}
     for r in all_roles:
@@ -1547,47 +1783,97 @@ async def team_users(user: dict = Depends(current_user)):
     for u in users:
         uid = str(u["_id"])
         out.append({"id": uid, "email": u["email"], "full_name": u.get("full_name"),
-                    "roles": roles_by_user.get(uid, {})})
+                    "roles": roles_by_user.get(uid, {}),
+                    "is_super_admin": u.get("is_super_admin") is True,
+                    "invitation_status": u.get("invitation_status", "active")})
     out.sort(key=lambda x: (x["full_name"] or x["email"]).lower())
     return out
 
 
-async def _assert_can_manage(user: dict, entity_id: str):
-    role = await user_role_for_entity(user["id"], entity_id)
-    if role not in ("owner", "admin"):
-        raise HTTPException(status_code=403, detail="Only owners/admins can manage access for this entity")
+def _assert_super_admin(user: dict):
+    if user.get("is_super_admin") is not True:
+        raise HTTPException(status_code=403, detail="Only Super Admins can manage user access")
 
 
 @api.post("/team/invite")
-async def team_invite(body: InviteInput, user: dict = Depends(current_user)):
-    for r in body.roles:
-        await _assert_can_manage(user, r["entity_id"])
+async def team_invite(body: InviteInput, request: Request, user: dict = Depends(current_user)):
+    _assert_super_admin(user)
     if not body.roles:
         raise HTTPException(status_code=400, detail="Assign at least one entity role")
+    entity_ids = [role["entity_id"] for role in body.roles]
+    if len(entity_ids) != len(set(entity_ids)):
+        raise HTTPException(status_code=400, detail="Assign only one role per entity")
+    for role in body.roles:
+        if role["role"] not in ROLE_RANK:
+            raise HTTPException(status_code=400, detail=f"Invalid role: {role['role']}")
+        if not await db.entities.find_one({"id": role["entity_id"]}):
+            raise HTTPException(status_code=404, detail="Entity not found")
     email = body.email.lower().strip()
     existing = await db.users.find_one({"email": email})
+    if existing and existing.get("invitation_status") != "pending":
+        raise HTTPException(status_code=409, detail="This email already has an account")
+
+    full_name = (body.full_name or "").strip() or email.split("@", 1)[0]
+    token = secrets.token_urlsafe(32)
+    invitation_url = _invitation_link(token, request.headers.get("origin"))
+    invitation_html = render_invitation_email(
+        full_name=full_name,
+        email=email,
+        invitation_url=invitation_url,
+        expiry_days=INVITATION_EXPIRY_DAYS,
+    )
+    now = datetime.now(timezone.utc)
+    expires_at = (now + timedelta(days=INVITATION_EXPIRY_DAYS)).isoformat()
+    invite_fields = {
+        "email": email,
+        "full_name": full_name,
+        "invitation_status": "pending",
+        "invitation_token_hash": hashlib.sha256(token.encode()).hexdigest(),
+        "invitation_expires_at": expires_at,
+        "invited_at": now.isoformat(),
+        "invited_by": user["id"],
+    }
     if existing:
         uid = str(existing["_id"])
+        await db.users.update_one({"_id": existing["_id"]}, {"$set": invite_fields})
     else:
-        res = await db.users.insert_one({
-            "email": email, "full_name": body.full_name,
-            "password_hash": hash_password(body.password),
-            "created_at": datetime.now(timezone.utc).isoformat()})
-        uid = str(res.inserted_id)
+        invite_fields["created_at"] = now.isoformat()
+        result = await db.users.insert_one(invite_fields)
+        uid = str(result.inserted_id)
+
     for r in body.roles:
-        if r["role"] not in ROLE_RANK:
-            continue
         await db.user_entity_roles.update_one(
             {"user_id": uid, "entity_id": r["entity_id"]},
             {"$set": {"user_id": uid, "entity_id": r["entity_id"], "role": r["role"]}}, upsert=True)
-    return {"id": uid, "email": email, "full_name": body.full_name}
+
+    await send_email(
+        to=email,
+        subject="You have been invited to Hapo Books",
+        html=invitation_html,
+        cc=False,
+        allow_local_http_links=invitation_url.startswith("http://"),
+    )
+    for role in body.roles:
+        await _audit(
+            role["entity_id"], user, "invite_sent", "users", uid, email,
+            f"Invitation sent with {role['role']} access",
+        )
+    return {
+        "id": uid,
+        "email": email,
+        "full_name": full_name,
+        "invitation_status": "pending",
+        "expires_at": expires_at,
+    }
 
 
 @api.put("/team/roles")
 async def set_role(body: RoleInput, user: dict = Depends(current_user)):
-    await _assert_can_manage(user, body.entity_id)
+    _assert_super_admin(user)
     if body.role not in ROLE_RANK:
         raise HTTPException(status_code=400, detail="Invalid role")
+    if not await db.entities.find_one({"id": body.entity_id}):
+        raise HTTPException(status_code=404, detail="Entity not found")
     await db.user_entity_roles.update_one(
         {"user_id": body.user_id, "entity_id": body.entity_id},
         {"$set": {"user_id": body.user_id, "entity_id": body.entity_id, "role": body.role}}, upsert=True)
@@ -1596,11 +1882,82 @@ async def set_role(body: RoleInput, user: dict = Depends(current_user)):
 
 @api.delete("/team/roles")
 async def remove_role(user_id: str, entity_id: str, user: dict = Depends(current_user)):
-    await _assert_can_manage(user, entity_id)
+    _assert_super_admin(user)
     if user_id == user["id"]:
         raise HTTPException(status_code=400, detail="You cannot remove your own access")
     await db.user_entity_roles.delete_one({"user_id": user_id, "entity_id": entity_id})
     return {"ok": True}
+
+
+@api.delete("/team/users/{user_id}")
+async def delete_team_user(user_id: str, user: dict = Depends(current_user)):
+    _assert_super_admin(user)
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+    if user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+
+    target_id = ObjectId(user_id)
+    target = await db.users.find_one({"_id": target_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    target_email = target.get("email", "").strip().lower()
+    primary_admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
+    if primary_admin_email and target_email == primary_admin_email:
+        raise HTTPException(status_code=400, detail="The primary Super Admin cannot be deleted")
+    if target.get("is_super_admin") is True:
+        count = await db.users.count_documents({"is_super_admin": True})
+        if count <= 1:
+            raise HTTPException(status_code=400, detail="At least one Super Admin must remain")
+
+    await db.user_entity_roles.delete_many({"user_id": user_id})
+    await db.otp_codes.delete_many({"email": target_email})
+    result = await db.users.delete_one({"_id": target_id})
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="User not found")
+    await _audit(
+        None, user, "delete_member", "users", user_id, target_email,
+        "Member account and entity access deleted; historical records retained",
+    )
+    return {"ok": True}
+
+
+@api.put("/team/super-admin")
+async def set_super_admin(body: SuperAdminInput, user: dict = Depends(current_user)):
+    if user.get("is_super_admin") is not True:
+        raise HTTPException(status_code=403, detail="Only Super Admins can manage Super Admin access")
+    if not ObjectId.is_valid(body.user_id):
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+    if not body.is_super_admin and body.user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="You cannot remove your own Super Admin access")
+
+    target_id = ObjectId(body.user_id)
+    target = await db.users.find_one({"_id": target_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    primary_admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
+    target_email = target.get("email", "").strip().lower()
+    if not body.is_super_admin:
+        if target_email == primary_admin_email:
+            raise HTTPException(status_code=400, detail="The primary Super Admin cannot be demoted")
+        if target.get("is_super_admin") is True:
+            count = await db.users.count_documents({"is_super_admin": True})
+            if count <= 1:
+                raise HTTPException(status_code=400, detail="At least one Super Admin must remain")
+
+    await db.users.update_one(
+        {"_id": target_id},
+        {"$set": {"is_super_admin": body.is_super_admin}},
+    )
+    await _audit(
+        None, user,
+        "grant_super_admin" if body.is_super_admin else "revoke_super_admin",
+        "users", body.user_id, target_email,
+        "Global Super Admin access updated",
+    )
+    return {"ok": True, "is_super_admin": body.is_super_admin}
 
 
 # ===========================================================================
@@ -6017,6 +6374,7 @@ async def seed():
         exists = await db.user_entity_roles.find_one({"user_id": admin_id, "entity_id": e["id"]})
         if not exists:
             await db.user_entity_roles.insert_one({"user_id": admin_id, "entity_id": e["id"], "role": "owner"})
+    await db.users.update_one({"email": admin_email}, {"$set": {"is_super_admin": True}})
 
     # Seed default tax rates per entity (South African VAT)
     await db.invoices.create_index([("entity_id", 1), ("invoice_number", 1)])

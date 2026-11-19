@@ -2,6 +2,7 @@ import "@/App.css";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { Layout } from "@/components/Layout";
+import { InviteLanding, Loading, PublicOnly } from "./components/PublicOnly";
 import Login from "@/pages/Login";
 import PayResult from "@/pages/PayResult";
 import Dashboard from "@/pages/Dashboard";
@@ -42,14 +43,6 @@ import CashFlow from "@/pages/CashFlow";
 import VATReport from "@/pages/VATReport";
 import { Toaster } from "@/components/ui/sonner";
 
-function Loading() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-[#F4F4F5]">
-      <div className="font-chivo font-black text-2xl tracking-tighter text-[#A1A1AA]">HAPO…</div>
-    </div>
-  );
-}
-
 function Protected({ children }) {
   const { user } = useAuth();
   if (user === null) return <Loading />;
@@ -57,11 +50,12 @@ function Protected({ children }) {
   return <Layout>{children}</Layout>;
 }
 
-function PublicOnly({ children }) {
-  const { user } = useAuth();
-  if (user === null) return <Loading />;
-  if (user) return <Navigate to="/dashboard" replace />;
-  return children;
+function InviteRoute() {
+  return (
+    <InviteLanding>
+      <PublicOnly><Login /></PublicOnly>
+    </InviteLanding>
+  );
 }
 
 function App() {
@@ -70,6 +64,7 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <Routes>
+            <Route path="/" element={<InviteRoute />} />
             <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
             <Route path="/pay/result" element={<PayResult />} />
             <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />

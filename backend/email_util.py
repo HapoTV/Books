@@ -64,7 +64,7 @@ class _EmailScan(HTMLParser):
             self._href, self._text = None, []
 
 
-def _assert_safe_email(subject: str, html: str) -> None:
+def _assert_safe_email(subject: str, html: str, *, allow_local_http_links: bool = False) -> None:
     scan = _EmailScan(); scan.feed(html)
     if scan.tags & {"form", "input", "textarea", "select"}:
         raise ValueError("No forms or input fields in email (G2)")
@@ -76,8 +76,18 @@ def _assert_safe_email(subject: str, html: str) -> None:
         low = url.strip().lower()
         if low.startswith(("mailto:", "tel:", "cid:", "#")):
             continue
-        if not low.startswith("https://"):
+        parsed = urlparse(low)
+        is_local_http = (
+            allow_local_http_links
+            and parsed.scheme == "http"
+            and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            and parsed.username is None
+            and parsed.password is None
+        )
+        if not low.startswith("https://") and not is_local_http:
             raise ValueError(f"Email links/assets must be absolute https: {url!r} (G3)")
+        if is_local_http:
+            continue
         host = urlparse(low).hostname or ""
         if not _host_ok(host) or urlparse(low).username is not None:
             raise ValueError(f"Shortened, numeric-host or credential-bearing URL: {url!r} (G3)")
@@ -108,8 +118,9 @@ async def _send_via_resend(to, subject, html, reply, cc_list, attachment_bytes, 
 
 
 async def send_email(*, to: str, subject: str, html: str, reply_to: str = None,
-                     attachment_bytes: bytes = None, attachment_name: str = None, cc: bool = True) -> str:
-    _assert_safe_email(subject, html)
+                     attachment_bytes: bytes = None, attachment_name: str = None, cc: bool = True,
+                     allow_local_http_links: bool = False) -> str:
+    _assert_safe_email(subject, html, allow_local_http_links=allow_local_http_links)
     if not RESEND_API_KEY or not EMAIL_FROM_EMAIL:
         raise HTTPException(
             status_code=503,
@@ -272,3 +283,50 @@ def render_otp_email(code: str, minutes: int = 10) -> str:
         f'<div style="font-family:{_EMAIL_FONT};font-size:13px;line-height:1.6;color:#98A2B3">'
         f'If you didn\'t try to sign in, you can safely ignore this email — your account stays secure.</div>')
     return _email_wrap(EMAIL_FROM_NAME, None, inner, preheader="Your login code", accent=accent)
+
+
+def render_password_reset_otp_email(code: str, minutes: int = 10) -> str:
+    """Branded one-time code email for resetting an account password."""
+    accent = "#002FA7"
+    inner = (
+        f'<h1 style="margin:0 0 12px;font-family:{_EMAIL_FONT};font-size:22px;font-weight:800;'
+        f'color:#0B0B0F;letter-spacing:-0.5px">Reset your Hapo Books password</h1>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">'
+        f'Enter this code to choose a new password. It expires in {minutes} minutes.</div>'
+        f'<div style="margin:26px 0;background:#F7F8FA;border:1px solid #E6E8EC;border-radius:14px;'
+        f'padding:24px;text-align:center">'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:40px;font-weight:800;letter-spacing:12px;'
+        f'color:{accent}">{escape(code)}</div></div>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:13px;line-height:1.6;color:#98A2B3">'
+        f'If you didn\'t request a password reset, ignore this email. Your password will not change.</div>')
+    return _email_wrap(
+        EMAIL_FROM_NAME,
+        None,
+        inner,
+        preheader="Reset your Hapo Books password",
+        accent=accent,
+    )
+
+
+def render_invitation_email(full_name: str, email: str, invitation_url: str,
+                            expiry_days: int = 7) -> str:
+    """Invitation email with a single-use link for creating the account password."""
+    accent = "#002FA7"
+    inner = (
+        f'<h1 style="margin:0 0 12px;font-family:{_EMAIL_FONT};font-size:22px;font-weight:800;'
+        f'color:#0B0B0F;letter-spacing:-0.5px">You have been invited to Hapo Books</h1>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">'
+        f'Hello {escape(full_name)}, an administrator invited <b>{escape(email)}</b> to the Hapo Books platform. '
+        f'Use the secure link below to accept your invitation and create your password. '
+        f'You will verify your email with a one-time code before signing in.</div>'
+        f'<div style="margin:24px 0">{_cta(invitation_url, "Accept invitation", accent)}</div>'
+        f'<div style="font-family:{_EMAIL_FONT};font-size:13px;line-height:1.6;color:#98A2B3">'
+        f'This single-use link expires in {expiry_days} days. If you were not expecting this invitation, '
+        f'you can ignore this email.</div>')
+    return _email_wrap(
+        EMAIL_FROM_NAME,
+        None,
+        inner,
+        preheader="Accept your Hapo Books invitation",
+        accent=accent,
+    )

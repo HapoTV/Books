@@ -232,7 +232,10 @@ Before the developer changes sign-in, invitations, or permissions, Mr D should c
 
 ### Current app behaviour to check against these answers
 
-- The sign-in page currently offers a public **Register** option. The server also has a registration endpoint. If Mr D confirms that only invited people may join, the developer will need to remove or disable public registration and ensure the server rejects uninvited sign-ups.
-- The current Team & Access page adds a person with a temporary password. It does not currently send an invitation link for the person to set their own password. If Mr D wants the invitation-link flow above, that needs to be built and tested.
-- Email OTP is currently optional for each user's account. It is not automatically required for every sign-in. If Mr D confirms that OTP is mandatory, the sign-in and account settings need to be updated and tested.
+- Public registration is disabled in the sign-in page and rejected by the server. A Super Admin invites new users by email and assigns their entity roles.
+- An invitation link expires after seven days and can be used once. The invitee sets and confirms a password on the sign-in page; it must be at least eight characters and include an uppercase letter, a number, and a special character. The invited email is prefilled and cannot be changed.
+- Users can request a password reset with a six-digit email code. Reset codes expire after ten minutes, have a five-attempt limit, and can only be used once. A successful reset signs out existing sessions; authenticator-app recovery is not available yet.
+- Team actions let Super Admins resend pending invitations or delete another member's account and all role assignments. Deletion preserves historical transactions and audit records and cannot remove the current or primary Super Admin.
+- When `FRONTEND_URL` is unset, local invitations use the requesting app's localhost origin; each computer opening that link must run the app locally against the same backend/database. Public invitation links still require HTTPS.
+- Every sign-in, including a new user's first sign-in after accepting an invitation, requires a one-time email code. This requirement cannot be disabled in account settings.
 - The app has several roles, but Mr D should confirm the exact permissions each role needs. The developer should enforce those rules on the server as well as hide or show actions in the website.

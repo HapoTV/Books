@@ -1,0 +1,381 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException, Response
+from pydantic import ValidationError
+from bson import ObjectId
+
+import email_util
+import server
+
+
+class FakeCollection:
+    def __init__(self, documents=None):
+        self.documents = documents or []
+
+    async def find_one(self, query):
+        return next((
+            document for document in self.documents
+            if all(document.get(key) == value for key, value in query.items())
+        ), None)
+
+    async def insert_one(self, document):
+        document["_id"] = ObjectId()
+        self.documents.append(document)
+        return SimpleNamespace(inserted_id=document["_id"])
+
+    async def update_one(self, query, changes, upsert=False):
+        document = await self.find_one(query)
+        if not document and upsert:
+            document = dict(query)
+            self.documents.append(document)
+        if document:
+            document.update(changes.get("$set", {}))
+            for key, amount in changes.get("$inc", {}).items():
+                document[key] = document.get(key, 0) + amount
+            for key in changes.get("$unset", {}):
+                document.pop(key, None)
+            return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
+
+    async def count_documents(self, query):
+        return sum(
+            1 for document in self.documents
+            if all(document.get(key) == value for key, value in query.items())
+        )
+
+    async def delete_one(self, query):
+        document = await self.find_one(query)
+        if not document:
+            return SimpleNamespace(deleted_count=0)
+        self.documents.remove(document)
+        return SimpleNamespace(deleted_count=1)
+
+    async def delete_many(self, query):
+        matching = [
+            document for document in self.documents
+            if all(document.get(key) == value for key, value in query.items())
+        ]
+        self.documents = [document for document in self.documents if document not in matching]
+        return SimpleNamespace(deleted_count=len(matching))
+
+
+class FakeUsers:
+    def __init__(self, user):
+        self.user = user
+
+    async def find_one(self, _query):
+        return self.user
+
+
+@pytest.mark.parametrize("twofa_enabled", [None, False, True])
+def test_login_always_requires_email_otp(monkeypatch, twofa_enabled):
+    user = {"_id": "user-1", "email": "invitee@example.com", "password_hash": "hashed"}
+    if twofa_enabled is not None:
+        user["twofa_enabled"] = twofa_enabled
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=FakeUsers(user)))
+    monkeypatch.setattr(server, "verify_password", lambda _password, _hashed: True)
+    issued = []
+
+    async def issue_otp(email):
+        issued.append(email)
+
+    monkeypatch.setattr(server, "_issue_login_otp", issue_otp)
+
+    result = asyncio.run(server.login(
+        server.LoginInput(email=user["email"], password="password"),
+        Response(),
+    ))
+
+    assert result == {"twofa_required": True, "email": user["email"]}
+    assert issued == [user["email"]]
+
+
+def test_users_cannot_disable_email_otp():
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.toggle_2fa(
+            server.TwoFAToggleInput(enabled=False),
+            user={"id": "user-1"},
+        ))
+
+    assert exc.value.status_code == 400
+
+
+def test_invitation_request_does_not_require_a_full_name():
+    invitation = server.InviteInput(
+        email="invitee@example.com",
+        roles=[{"entity_id": "entity-1", "role": "viewer"}],
+    )
+
+    assert invitation.full_name is None
+
+
+def test_invitation_password_requires_at_least_eight_characters():
+    with pytest.raises(ValidationError):
+        server.AcceptInvitationInput(
+            token="a" * 32,
+            password="Aa1!",
+            confirm_password="Aa1!",
+        )
+
+
+@pytest.mark.parametrize("password", ["lowercase1!", "Uppercase!", "Uppercase1"])
+def test_invitation_password_requires_uppercase_number_and_special_character(password):
+    body = server.AcceptInvitationInput(
+        token="a" * 32,
+        password=password,
+        confirm_password=password,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.accept_invitation(body))
+
+    assert exc.value.status_code == 400
+    assert "uppercase letter, one number, and one special character" in exc.value.detail
+
+
+def test_forgot_password_request_does_not_disclose_unknown_accounts(monkeypatch):
+    user = {"_id": "user-1", "email": "known@example.com", "password_hash": "hashed"}
+    users = FakeCollection([user])
+    otp_codes = FakeCollection()
+    sent = []
+
+    async def send_email(**kwargs):
+        sent.append(kwargs)
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users, otp_codes=otp_codes))
+    monkeypatch.setattr(server, "send_email", send_email)
+
+    known = asyncio.run(server.request_password_reset(
+        server.PasswordResetRequestInput(email="known@example.com")
+    ))
+    unknown = asyncio.run(server.request_password_reset(
+        server.PasswordResetRequestInput(email="missing@example.com")
+    ))
+
+    assert known == unknown
+    assert "If an account exists" in known["message"]
+    assert len(sent) == 1
+    assert sent[0]["to"] == "known@example.com"
+    assert sent[0]["subject"] == "Reset your Hapo Books password"
+    assert otp_codes.documents[0]["purpose"] == "password_reset"
+    assert otp_codes.documents[0]["attempts"] == 0
+
+
+def test_password_reset_changes_password_consumes_code_and_revokes_sessions(monkeypatch):
+    email = "member@example.com"
+    user = {
+        "_id": "user-1",
+        "email": email,
+        "full_name": "Member",
+        "password_hash": "old-hash",
+        "token_version": 2,
+    }
+    users = FakeCollection([user])
+    otp_codes = FakeCollection([{
+        "email": email,
+        "code_hash": server.hashlib.sha256(b"123456").hexdigest(),
+        "expires_at": (server.datetime.now(server.timezone.utc) + server.timedelta(minutes=5)).isoformat(),
+        "attempts": 0,
+        "purpose": "password_reset",
+    }])
+    audit_log = FakeCollection()
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users, otp_codes=otp_codes, audit_log=audit_log))
+    monkeypatch.setattr(server, "hash_password", lambda password: f"hashed:{password}")
+    response = Response()
+
+    result = asyncio.run(server.reset_password(
+        server.PasswordResetInput(
+            email=email,
+            code="123456",
+            password="Strong-pass1",
+            confirm_password="Strong-pass1",
+        ),
+        response,
+    ))
+
+    assert result["ok"] is True
+    assert user["password_hash"] == "hashed:Strong-pass1"
+    assert user["token_version"] == 3
+    assert otp_codes.documents == []
+    assert audit_log.documents[0]["action"] == "password_reset"
+    assert "access_token" in response.headers.get("set-cookie", "")
+    assert "Max-Age=0" in response.headers.get("set-cookie", "")
+
+
+def test_password_reset_rejects_login_codes(monkeypatch):
+    email = "member@example.com"
+    user = {"_id": "user-1", "email": email, "password_hash": "old-hash"}
+    users = FakeCollection([user])
+    otp_codes = FakeCollection([{
+        "email": email,
+        "code_hash": server.hashlib.sha256(b"123456").hexdigest(),
+        "expires_at": (server.datetime.now(server.timezone.utc) + server.timedelta(minutes=5)).isoformat(),
+        "attempts": 0,
+        "purpose": "login",
+    }])
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users, otp_codes=otp_codes))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.reset_password(
+            server.PasswordResetInput(
+                email=email,
+                code="123456",
+                password="Strong-pass1",
+                confirm_password="Strong-pass1",
+            ),
+            Response(),
+        ))
+
+    assert exc.value.status_code == 400
+    assert user["password_hash"] == "old-hash"
+    assert otp_codes.documents[0]["purpose"] == "login"
+
+
+@pytest.mark.parametrize(
+    ("public_base", "origin", "expected_base", "local_http_allowed", "resending"),
+    [
+        ("https://books.example.com", "http://localhost:3000", "https://books.example.com", False, False),
+        ("", "http://localhost:3000", "http://localhost:3000", True, False),
+        ("", "http://localhost:3000", "http://localhost:3000", True, True),
+    ],
+)
+def test_super_admin_invite_sends_email_and_saves_selected_roles(
+    monkeypatch, public_base, origin, expected_base, local_http_allowed, resending,
+):
+    existing_id = ObjectId() if resending else None
+    existing_user = {
+        "_id": existing_id,
+        "email": "newuser@example.com",
+        "invitation_status": "pending",
+        "invitation_token_hash": "old-token-hash",
+        "invitation_expires_at": "old-expiry",
+    } if resending else None
+    users = FakeCollection([existing_user] if existing_user else [])
+    roles = FakeCollection()
+    sent = []
+
+    async def send_email(**kwargs):
+        sent.append(kwargs)
+
+    async def audit(*_args):
+        return None
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(
+        users=users,
+        entities=FakeCollection([{"id": "entity-1"}]),
+        user_entity_roles=roles,
+    ))
+    monkeypatch.setattr(server, "PUBLIC_BASE", public_base)
+    monkeypatch.setattr(server, "send_email", send_email)
+    monkeypatch.setattr(server, "_audit", audit)
+
+    result = asyncio.run(server.team_invite(
+        server.InviteInput(
+            email="NewUser@example.com",
+            roles=[{"entity_id": "entity-1", "role": "bookkeeper"}],
+        ),
+        request=SimpleNamespace(headers={"origin": origin}),
+        user={"id": "admin-1", "is_super_admin": True},
+    ))
+
+    assert result["email"] == "newuser@example.com"
+    assert result["full_name"] == "newuser"
+    assert result["invitation_status"] == "pending"
+    assert users.documents[0]["invitation_status"] == "pending"
+    if resending:
+        assert result["id"] == str(existing_id)
+        assert users.documents[0]["invitation_token_hash"] != "old-token-hash"
+        assert "invitation_expires_at" in users.documents[0]
+    assert roles.documents == [{
+        "user_id": result["id"],
+        "entity_id": "entity-1",
+        "role": "bookkeeper",
+    }]
+    assert sent[0]["to"] == "newuser@example.com"
+    assert "Accept invitation" in sent[0]["html"]
+    assert f'href="{expected_base}/#invite=' in sent[0]["html"]
+    assert sent[0]["allow_local_http_links"] is local_http_allowed
+
+
+def test_invitation_links_only_use_local_http_origins_without_public_base(monkeypatch):
+    monkeypatch.setattr(server, "PUBLIC_BASE", "")
+
+    assert server._invitation_link("token", "http://localhost:3000") == (
+        "http://localhost:3000/#invite=token"
+    )
+    with pytest.raises(HTTPException) as exc:
+        server._invitation_link("token", "http://example.com:3000")
+    assert exc.value.status_code == 503
+
+
+def test_email_safety_allows_http_only_for_explicit_local_invite(monkeypatch):
+    local_invite = '<a href="http://localhost:3000/login#invite=token">Accept invitation</a>'
+    email_util._assert_safe_email(
+        "Invitation",
+        local_invite,
+        allow_local_http_links=True,
+    )
+
+    with pytest.raises(ValueError):
+        email_util._assert_safe_email(
+            "Invitation",
+            '<a href="http://example.com/login#invite=token">Accept invitation</a>',
+            allow_local_http_links=True,
+        )
+    with pytest.raises(ValueError):
+        email_util._assert_safe_email("Invitation", local_invite)
+
+
+def test_delete_member_removes_account_access_and_otp_but_keeps_history(monkeypatch):
+    admin_id = ObjectId()
+    member_id = ObjectId()
+    users = FakeCollection([
+        {"_id": admin_id, "email": "admin@example.com", "is_super_admin": True},
+        {"_id": member_id, "email": "member@example.com", "is_super_admin": False},
+    ])
+    roles = FakeCollection([{"user_id": str(member_id), "entity_id": "entity-1", "role": "viewer"}])
+    otp_codes = FakeCollection([{"email": "member@example.com", "code_hash": "hashed"}])
+    journal_entries = FakeCollection([{"created_by": str(member_id), "id": "entry-1"}])
+    audit_log = FakeCollection()
+    monkeypatch.setattr(server, "db", SimpleNamespace(
+        users=users,
+        user_entity_roles=roles,
+        otp_codes=otp_codes,
+        journal_entries=journal_entries,
+        audit_log=audit_log,
+    ))
+
+    result = asyncio.run(server.delete_team_user(
+        str(member_id),
+        user={"id": str(admin_id), "is_super_admin": True, "full_name": "Admin"},
+    ))
+
+    assert result == {"ok": True}
+    assert asyncio.run(users.find_one({"_id": member_id})) is None
+    assert roles.documents == []
+    assert otp_codes.documents == []
+    assert journal_entries.documents == [{"created_by": str(member_id), "id": "entry-1"}]
+    assert audit_log.documents[0]["action"] == "delete_member"
+
+
+def test_delete_member_protects_self_and_primary_admin(monkeypatch):
+    admin_id = ObjectId()
+    primary_id = ObjectId()
+    users = FakeCollection([
+        {"_id": admin_id, "email": "admin@example.com", "is_super_admin": True},
+        {"_id": primary_id, "email": "primary@example.com", "is_super_admin": True},
+    ])
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users))
+    monkeypatch.setenv("ADMIN_EMAIL", "primary@example.com")
+    admin = {"id": str(admin_id), "is_super_admin": True}
+
+    with pytest.raises(HTTPException) as self_error:
+        asyncio.run(server.delete_team_user(str(admin_id), user=admin))
+    assert self_error.value.status_code == 400
+
+    with pytest.raises(HTTPException) as primary_error:
+        asyncio.run(server.delete_team_user(str(primary_id), user=admin))
+    assert primary_error.value.status_code == 400
+    assert len(users.documents) == 2

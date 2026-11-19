@@ -52,13 +52,6 @@ export function AuthProvider({ children }) {
     await loadEntities();
   };
 
-  const register = async (email, password, full_name) => {
-    const { data } = await client.post("/auth/register", { email, password, full_name });
-    if (data.access_token) localStorage.setItem("hapo_token", data.access_token);
-    setUser(data);
-    await loadEntities();
-  };
-
   const logout = async () => {
     try {
       await client.post("/auth/logout");
@@ -82,7 +75,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, entities, activeEntity, activeEntityId, login, register, verify2fa, logout, switchEntity, loadEntities }}
+      value={{ user, entities, activeEntity, activeEntityId, login, verify2fa, logout, switchEntity, loadEntities }}
     >
       {children}
     </AuthContext.Provider>
