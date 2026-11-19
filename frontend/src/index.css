@@ -14,10 +14,31 @@
   --ink-3: #A1A1AA;
   --klein: #002FA7;
   --klein-hover: #00227A;
-  --accent: #FF3333;
+  --brand-accent: #FF3333;
   --pos: #009951;
   --neg: #E11D48;
   --line: #E4E4E7;
+
+  --background: 0 0% 100%;
+  --foreground: 240 10% 3.9%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 10% 3.9%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 10% 3.9%;
+  --primary: 222 100% 33%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 240 4.8% 95.9%;
+  --secondary-foreground: 240 5.9% 10%;
+  --muted: 240 4.8% 95.9%;
+  --muted-foreground: 240 3.8% 46.1%;
+  --accent: 226 100% 96%;
+  --accent-foreground: 222 100% 33%;
+  --destructive: 346 77% 49%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 240 5.9% 90%;
+  --input: 240 5.9% 90%;
+  --ring: 222 100% 33%;
+  --radius: 6px;
 }
 
 * { box-sizing: border-box; }
@@ -25,10 +46,77 @@
 body {
   margin: 0;
   font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
   background: var(--page);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: 'Chivo', 'IBM Plex Sans', sans-serif;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+}
+
+button {
+  border-radius: 4px;
+  font-weight: 500;
+  transition-property: background-color, border-color, color, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+:where(button.text-white) {
+  box-shadow: 0 1px 2px rgb(9 9 11 / 12%);
+}
+
+:where(button:not(:disabled):active) {
+  transform: translateY(1px);
+}
+
+input, select, textarea {
+  border-radius: 4px;
+  transition-property: background-color, border-color, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea) {
+  border-color: var(--line);
+  background-color: var(--surface);
+  color: var(--ink);
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea)::placeholder {
+  color: var(--ink-3);
+}
+
+:where(label) {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+:where(.bg-white.border) {
+  border-radius: var(--radius);
+  box-shadow: 0 2px 6px rgb(9 9 11 / 5%);
+}
+
+:where(table) {
+  border-collapse: collapse;
+}
+
+:where(tbody tr) {
+  transition: background-color 150ms ease-out;
+}
+
+:where(tbody tr:hover) {
+  background-color: var(--surface-hover);
 }
 
 .font-chivo { font-family: 'Chivo', sans-serif; }
@@ -42,17 +130,20 @@ body {
 ::-webkit-scrollbar-thumb { background: #d4d4d8; border: 2px solid var(--page); }
 ::-webkit-scrollbar-thumb:hover { background: #a1a1aa; }
 
-/* Focus ring — Klein blue 2px */
+/* Focus ring — Klein blue */
 .focus-klein:focus-visible,
+button:focus-visible, a:focus-visible,
 input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--klein);
-  outline-offset: 0px;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px rgb(0 47 167 / 12%);
 }
 
 /* Seamless grid input for the journal editor */
 .cell-input {
   width: 100%;
   border: 1px solid transparent;
+  border-radius: 0;
   background: transparent;
   padding: 8px 10px;
   font-size: 14px;

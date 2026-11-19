@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
 import { useParams, useNavigate, Link } from "react-router-dom";
@@ -20,11 +20,11 @@ export default function ProjectDetail() {
 
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
-  const load = () => {
+  const load = useCallback(() => {
     if (!activeEntityId) return;
     client.get(`/entities/${activeEntityId}/projects/${id}/summary`).then((r) => setData(r.data)).catch(() => navigate("/projects"));
-  };
-  useEffect(load, [activeEntityId, id]);
+  }, [activeEntityId, id, navigate]);
+  useEffect(() => { load(); }, [load, navigate]);
   useEffect(() => {
     if (!activeEntityId) return;
     client.get(`/entities/${activeEntityId}/accounts`, { params: { include_inactive: false } }).then((r) => setRevenueAccounts(r.data.filter((a) => a.account_type === "revenue")));

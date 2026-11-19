@@ -4,6 +4,8 @@ import { Layout } from "./Layout";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+let mockActiveEntity = null;
+
 jest.mock("react-router-dom", () => {
   const React = require("react");
   return {
@@ -17,11 +19,14 @@ jest.mock("../context/AuthContext", () => ({
   useAuth: () => ({
     user: { full_name: "Test User", email: "test@example.com" },
     logout: jest.fn(),
-    activeEntity: null,
+    activeEntity: mockActiveEntity,
   }),
 }));
 
-jest.mock("./EntitySwitcher", () => ({ EntitySwitcher: () => null }));
+jest.mock("./EntitySwitcher", () => ({
+  ...jest.requireActual("./EntitySwitcher"),
+  EntitySwitcher: () => null,
+}));
 jest.mock("../api", () => ({ entityLogoUrl: jest.fn() }));
 
 describe("Layout navigation sections", () => {
@@ -30,6 +35,7 @@ describe("Layout navigation sections", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    mockActiveEntity = null;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -65,6 +71,59 @@ describe("Layout navigation sections", () => {
     expect(salesToggle.getAttribute("aria-expanded")).toBe("true");
     expect(salesItems.hidden).toBe(false);
     expect(localStorage.getItem("hapo_sidebar_collapsed_sales")).toBe("false");
+  });
+
+  it("shows the Books brand and Hapo logo in the top navigation", () => {
+    renderLayout();
+
+    const brand = container.querySelector('[data-testid="brand-logo"]');
+    expect(brand.textContent).toBe("Books");
+    const logo = brand.querySelector("img");
+    expect(logo.getAttribute("src")).toBe("/logos/Hapo2.svg");
+    expect(logo.className).toContain("w-20 h-10");
+  });
+
+  it("labels the sign-out control for assistive technology", () => {
+    renderLayout();
+
+    expect(container.querySelector('[data-testid="logout-button"]').getAttribute("aria-label")).toBe("Sign out");
+  });
+
+  it("shows the active company's logo in the sidebar card", () => {
+    mockActiveEntity = {
+      id: "electronics",
+      name: "Hapo Electronics",
+      entity_type: "subsidiary",
+      base_currency: "ZAR",
+      has_logo: true,
+    };
+
+    renderLayout();
+
+    const logo = container.querySelector('[data-testid="active-entity-card"] img');
+    expect(logo.getAttribute("src")).toBe("/logos/electonics.svg");
+    expect(logo.parentElement.style.width).toBe("56px");
+    expect(logo.parentElement.style.height).toBe("56px");
+    expect(logo.parentElement.className).not.toContain("border");
+    expect(logo.parentElement.parentElement.className).not.toContain("border");
+  });
+
+  it("uses a smaller wrapping label for the selected project name", () => {
+    mockActiveEntity = {
+      id: "payment",
+      name: "Hapo Payment Solutions",
+      entity_type: "subsidiary",
+      base_currency: "ZAR",
+      has_logo: true,
+    };
+
+    renderLayout();
+
+    const entityName = container.querySelector('[data-testid="active-entity-card"] .font-chivo');
+    expect(entityName.textContent).toBe("Hapo Payment Solutions");
+    expect(entityName.className).toContain("text-xs");
+    expect(entityName.className).toContain("break-words");
+    expect(entityName.className).not.toContain("truncate");
   });
 
   it("restores collapsed sections from local storage", () => {

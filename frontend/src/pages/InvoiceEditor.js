@@ -191,7 +191,7 @@ export default function InvoiceEditor() {
                   <td className="border-r border-[#F4F4F5]">
                     <select data-testid="line-account" value={l.account_id} onChange={(e) => updateLine(l.key, "account_id", e.target.value)} className="cell-input">
                       <option value="">Account…</option>
-                      {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}
+                      {accounts.map((a) => <option key={a.id} value={a.id} label={`${a.code} — ${a.name}`} />)}
                     </select>
                   </td>
                   <td className="border-r border-[#F4F4F5]"><input data-testid="line-qty" type="number" step="1" min="0" value={l.quantity} onChange={(e) => updateLine(l.key, "quantity", e.target.value)} className="cell-input num" /></td>

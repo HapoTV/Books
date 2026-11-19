@@ -165,6 +165,36 @@ describe("Team access", () => {
     expect(container.textContent).not.toContain("Super Admin");
   });
 
+  it("shows and unlocks a temporarily locked member account", async () => {
+    serverUsers[0].is_locked = true;
+    client.post.mockImplementation(async (path, body) => {
+      if (path === "/team/users/unlock") {
+        serverUsers = serverUsers.map((member) => (
+          member.id === body.user_id
+            ? { ...member, is_locked: false, failed_login_attempts: 0 }
+            : member
+        ));
+      }
+      return { data: { ok: true } };
+    });
+    await act(async () => {
+      root.render(<Team />);
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Account locked");
+    await act(async () => {
+      container.querySelector('[data-testid="unlock-member-member-1"]').click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(client.post).toHaveBeenCalledWith("/team/users/unlock", {
+      user_id: "member-1",
+    });
+    expect(toast.success).toHaveBeenCalledWith("Account unlocked");
+    expect(container.textContent).not.toContain("Account locked");
+  });
+
   it("sends an invitation with the email and selected entity role", async () => {
     await act(async () => {
       root.render(<Team />);

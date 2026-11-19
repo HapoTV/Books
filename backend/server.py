@@ -18,6 +18,7 @@ import re
 import secrets
 import hashlib
 import tempfile
+from contextlib import asynccontextmanager
 from urllib.parse import quote, urlsplit
 from datetime import datetime, timezone, date, timedelta
 from typing import List, Optional
@@ -47,7 +48,6 @@ from database import db
 # ---------------------------------------------------------------------------
 # DB setup
 # ---------------------------------------------------------------------------
-app = FastAPI(title="Hapo Books")
 api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
@@ -58,6 +58,7 @@ WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
 PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
 PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
 INVITATION_EXPIRY_DAYS = 7
+LOGIN_FAILURE_LIMIT = 5
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +67,10 @@ INVITATION_EXPIRY_DAYS = 7
 class LoginInput(BaseModel):
     email: EmailStr
     password: str
+
+
+class UnlockAccountInput(BaseModel):
+    user_id: str
 
 
 class TwoFAVerifyInput(BaseModel):
@@ -347,8 +352,78 @@ async def _issue_password_reset_otp(email: str) -> bool:
 async def login(body: LoginInput, response: Response):
     email = body.email.lower().strip()
     user = await db.users.find_one({"email": email})
-    if not user or not user.get("password_hash") or not verify_password(body.password, user["password_hash"]):
+    if not user or not user.get("password_hash"):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    failed_attempts = int(user.get("failed_login_attempts", 0))
+    legacy_lock = bool(user.get("locked_until")) and failed_attempts >= LOGIN_FAILURE_LIMIT
+    if user.get("account_locked") is True or legacy_lock:
+        if legacy_lock and user.get("account_locked") is not True:
+            await db.users.update_one(
+                {"_id": user["_id"]},
+                {
+                    "$set": {
+                        "account_locked": True,
+                        "account_locked_at": user.get("locked_until"),
+                    },
+                    "$unset": {"locked_until": ""},
+                },
+            )
+        raise HTTPException(
+            status_code=423,
+            detail=(
+                f"Account locked after {LOGIN_FAILURE_LIMIT} failed attempts. "
+                "Ask a Super Admin to unlock it before signing in again."
+            ),
+        )
+
+    if not verify_password(body.password, user["password_hash"]):
+        await db.users.update_one(
+            {"_id": user["_id"]},
+            {"$inc": {"failed_login_attempts": 1}},
+        )
+        updated_user = await db.users.find_one({"_id": user["_id"]})
+        if not updated_user:
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+
+        failures = int(updated_user.get("failed_login_attempts", 0))
+        if updated_user.get("account_locked") is True or failures >= LOGIN_FAILURE_LIMIT:
+            if updated_user.get("account_locked") is not True:
+                await db.users.update_one(
+                    {"_id": user["_id"]},
+                    {
+                        "$set": {
+                            "account_locked": True,
+                            "account_locked_at": datetime.now(timezone.utc).isoformat(),
+                        },
+                    },
+                )
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    f"Account locked after {LOGIN_FAILURE_LIMIT} failed attempts. "
+                    "Ask a Super Admin to unlock it before signing in again."
+                ),
+            )
+        remaining = LOGIN_FAILURE_LIMIT - failures
+        if remaining <= 3:
+            raise HTTPException(
+                status_code=401,
+                detail=(
+                    f"Invalid email or password. Warning: {remaining} attempts remaining "
+                    "before your account is locked. A Super Admin must unlock it "
+                    "before you can sign in again."
+                ),
+            )
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password.",
+        )
+
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {"$set": {"failed_login_attempts": 0}, "$unset": {"locked_until": ""}},
+    )
     await _issue_login_otp(email)
     return {"twofa_required": True, "email": email}
 
@@ -1782,10 +1857,21 @@ async def team_users(user: dict = Depends(current_user)):
     out = []
     for u in users:
         uid = str(u["_id"])
-        out.append({"id": uid, "email": u["email"], "full_name": u.get("full_name"),
-                    "roles": roles_by_user.get(uid, {}),
-                    "is_super_admin": u.get("is_super_admin") is True,
-                    "invitation_status": u.get("invitation_status", "active")})
+        failed_attempts = int(u.get("failed_login_attempts", 0))
+        is_locked = (
+            u.get("account_locked") is True
+            or (bool(u.get("locked_until")) and failed_attempts >= LOGIN_FAILURE_LIMIT)
+        )
+        out.append({
+            "id": uid,
+            "email": u["email"],
+            "full_name": u.get("full_name"),
+            "roles": roles_by_user.get(uid, {}),
+            "is_super_admin": u.get("is_super_admin") is True,
+            "invitation_status": u.get("invitation_status", "active"),
+            "is_locked": is_locked,
+            "failed_login_attempts": failed_attempts,
+        })
     out.sort(key=lambda x: (x["full_name"] or x["email"]).lower())
     return out
 
@@ -1886,6 +1972,41 @@ async def remove_role(user_id: str, entity_id: str, user: dict = Depends(current
     if user_id == user["id"]:
         raise HTTPException(status_code=400, detail="You cannot remove your own access")
     await db.user_entity_roles.delete_one({"user_id": user_id, "entity_id": entity_id})
+    return {"ok": True}
+
+
+@api.post("/team/users/unlock")
+async def unlock_team_user(body: UnlockAccountInput, user: dict = Depends(current_user)):
+    _assert_super_admin(user)
+    if not ObjectId.is_valid(body.user_id):
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+
+    target_id = ObjectId(body.user_id)
+    target = await db.users.find_one({"_id": target_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    await db.users.update_one(
+        {"_id": target_id},
+        {
+            "$set": {"failed_login_attempts": 0},
+            "$unset": {
+                "account_locked": "",
+                "account_locked_at": "",
+                "locked_until": "",
+            },
+        },
+    )
+    target_email = target.get("email", "").strip().lower()
+    await _audit(
+        None,
+        user,
+        "unlock_account",
+        "users",
+        body.user_id,
+        target_email,
+        "Account lockout cleared by Super Admin",
+    )
     return {"ok": True}
 
 
@@ -6390,22 +6511,22 @@ async def seed():
             ])
 
 
-@app.on_event("startup")
-async def on_startup():
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     await db.connect()
-    await seed()
     try:
-        init_storage()
-        logger.info("Object storage initialized")
-    except Exception as e:
-        logger.error(f"Storage init failed: {e}")
+        await seed()
+        try:
+            init_storage()
+            logger.info("Object storage initialized")
+        except Exception as e:
+            logger.error(f"Storage init failed: {e}")
+        yield
+    finally:
+        await db.close()
 
 
-@app.on_event("shutdown")
-async def on_shutdown():
-    await db.close()
-
-
+app = FastAPI(title="Hapo Books", lifespan=lifespan)
 app.include_router(api)
 
 cors_origins = {"http://localhost:3000", "http://127.0.0.1:3000"}

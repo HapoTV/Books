@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client from "../api";
 import { MagnifyingGlass, ClockCounterClockwise } from "@phosphor-icons/react";
@@ -17,19 +17,26 @@ export default function AuditTrail() {
   const [type, setType] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const searchRef = useRef(search);
+  searchRef.current = search;
 
-  const load = () => {
+  const load = useCallback(() => {
     if (!activeEntityId) return;
     setLoading(true);
     const params = {};
-    if (search) params.search = search;
+    if (searchRef.current) params.search = searchRef.current;
     if (type !== "all") params.table_name = type;
     if (dateFrom) params.date_from = dateFrom;
     if (dateTo) params.date_to = dateTo;
     client.get(`/entities/${activeEntityId}/audit-log`, { params }).then((r) => { setEntries(r.data); setLoading(false); });
-  };
-  useEffect(load, [activeEntityId, type, dateFrom, dateTo]);
-  useEffect(() => { const t = setTimeout(load, 350); return () => clearTimeout(t); /* eslint-disable-next-line */ }, [search]);
+  }, [activeEntityId, type, dateFrom, dateTo]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const t = setTimeout(() => loadRef.current(), 350);
+    return () => clearTimeout(t);
+  }, [search]);
 
   return (
     <div className="p-8">

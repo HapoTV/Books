@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client, { zar, formatApiErrorDetail } from "../api";
 import { Plus, UploadSimple, Bank, ArrowLeft, LinkSimple, Sparkle, ArrowsClockwise, Trash, Gear, FilePdf, Stack, CheckCircle } from "@phosphor-icons/react";
@@ -13,13 +13,13 @@ export default function Banking() {
   const [showRules, setShowRules] = useState(false);
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
-  const load = () => {
+  const load = useCallback(() => {
     if (!activeEntityId) return;
     client.get(`/entities/${activeEntityId}/bank-accounts`).then((r) => setAccounts(r.data));
     client.get(`/entities/${activeEntityId}/accounts`, { params: { include_inactive: false } })
       .then((r) => setGlAccounts(r.data.filter((a) => a.account_subtype === "bank" || a.account_subtype === "cash")));
-  };
-  useEffect(load, [activeEntityId]);
+  }, [activeEntityId]);
+  useEffect(() => { load(); }, [load]);
 
   if (selected) return <Reconcile bank={selected} entityId={activeEntityId} onBack={() => { setSelected(null); load(); }} canEdit={canEdit} />;
 
@@ -75,11 +75,14 @@ function RulesModal({ entityId, canEdit, onClose }) {
   const [direction, setDirection] = useState("any");
   const [accountId, setAccountId] = useState("");
 
-  const load = () => client.get(`/entities/${entityId}/bank-rules`).then((r) => setRules(r.data));
+  const load = useCallback(
+    () => client.get(`/entities/${entityId}/bank-rules`).then((r) => setRules(r.data)),
+    [entityId],
+  );
   useEffect(() => {
     load();
     client.get(`/entities/${entityId}/accounts`, { params: { include_inactive: false } }).then((r) => setAccounts(r.data));
-  }, [entityId]);
+  }, [entityId, load]);
 
   const add = async () => {
     if (!matchText.trim() || !accountId) return toast.error("Enter a keyword and pick an account");

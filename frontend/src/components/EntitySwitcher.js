@@ -3,18 +3,44 @@ import { useAuth } from "../context/AuthContext";
 import { entityLogoUrl } from "../api";
 import { CaretDown, Check, Buildings, Bank } from "@phosphor-icons/react";
 
-function EntityMark({ entity, size = 28 }) {
+const staticEntityLogos = {
+  "hapo electronics": "electonics.svg",
+  "hapo technology": "HapoTech.svg",
+  "hapo media": "HapoMedia.svg",
+  "hapo payment solutions": "pay.svg",
+  "hapo cloud": "HapoCloud.svg",
+  "hapo cloud solutions": "HapoCloud.svg",
+  "hapo energy solutions": "Hapo.svg",
+  "hapo group": "Hapo2.svg",
+};
+
+export function EntityMark({ entity, size = 28, compact = false }) {
   const px = `${size}px`;
-  if (entity.has_logo) {
+  const markWidth = compact ? px : `${size * 2}px`;
+  const staticLogo = staticEntityLogos[entity.name?.trim().toLowerCase()];
+  const logo = staticLogo
+    ? `/logos/${staticLogo}`
+    : entity.has_logo
+      ? entityLogoUrl(entity.id, entity.logo_version)
+      : null;
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [logo]);
+
+  if (logo && !logoFailed) {
     return (
-      <div className="shrink-0 border border-[#E4E4E7] bg-white overflow-hidden flex items-center justify-center" style={{ width: px, height: px }}>
-        <img src={entityLogoUrl(entity.id, entity.logo_version)} alt="" className="w-full h-full object-contain" />
+      <div className="shrink-0 overflow-hidden flex items-center justify-center" style={{ width: markWidth, height: px }}>
+        <img src={logo} alt="" className="w-full h-full object-contain" onError={() => setLogoFailed(true)} />
       </div>
     );
   }
   return (
-    <div className={`shrink-0 flex items-center justify-center ${entity.entity_type === "holding" ? "bg-[#002FA7]" : "bg-[#09090B]"}`} style={{ width: px, height: px }}>
-      {entity.entity_type === "holding" ? <Bank size={size * 0.55} weight="bold" color="#fff" /> : <Buildings size={size * 0.55} weight="bold" color="#fff" />}
+    <div className="shrink-0 flex items-center" style={{ width: markWidth, height: px }}>
+      <div className={`flex items-center justify-center ${entity.entity_type === "holding" ? "bg-[#002FA7]" : "bg-[#09090B]"}`} style={{ width: px, height: px }}>
+        {entity.entity_type === "holding" ? <Bank size={size * 0.55} weight="bold" color="#fff" /> : <Buildings size={size * 0.55} weight="bold" color="#fff" />}
+      </div>
     </div>
   );
 }
@@ -35,16 +61,20 @@ export function EntitySwitcher() {
   if (!activeEntity) return null;
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative w-full md:w-auto" ref={ref}>
       <button
+        type="button"
         onClick={() => setOpen((o) => !o)}
         data-testid="entity-switcher-button"
-        className="flex items-center gap-3 px-4 py-2 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150 min-w-[280px]"
+        className="flex w-full items-center gap-3 px-4 py-2 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150 md:w-auto md:min-w-[280px]"
+        aria-label={`Switch company. Current company: ${activeEntity.name}`}
+        aria-expanded={open}
+        aria-controls="entity-switcher-dropdown"
       >
-        <EntityMark entity={activeEntity} size={28} />
+        <EntityMark entity={activeEntity} size={34} />
         <div className="flex-1 text-left">
           <div className="font-chivo font-bold text-sm leading-tight tracking-tight">{activeEntity.name}</div>
-          <div className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+          <div className="text-[9px] uppercase tracking-wider text-[#A1A1AA]">
             {activeEntity.entity_type === "holding" ? "Holding · Consolidation" : "Subsidiary"}
           </div>
         </div>
@@ -54,6 +84,7 @@ export function EntitySwitcher() {
       {open && (
         <div
           className="absolute top-full left-0 mt-1 w-full bg-white border border-[#E4E4E7] shadow-sm z-50 max-h-[70vh] overflow-auto"
+          id="entity-switcher-dropdown"
           data-testid="entity-switcher-dropdown"
         >
           {entities.map((e) => {
@@ -70,7 +101,7 @@ export function EntitySwitcher() {
                   active ? "bg-[#F4F4F5]" : "hover:bg-[#F8F9FA]"
                 }`}
               >
-                <EntityMark entity={e} size={24} />
+                <EntityMark entity={e} size={30} />
                 <div className="flex-1">
                   <div className="text-sm font-medium leading-tight">{e.name}</div>
                   <div className="text-[10px] text-[#A1A1AA]">

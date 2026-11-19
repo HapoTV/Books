@@ -53,6 +53,18 @@ describe("sign-in page", () => {
     expect(container.textContent).not.toContain("Register");
   });
 
+  it("uses a clear login card with consistent field and action sizing", () => {
+    act(() => {
+      root.render(<Login />);
+    });
+
+    const loginCard = container.querySelector('[data-testid="login-card"]');
+    expect(loginCard.className).toContain("bg-white");
+    expect(loginCard.className).toContain("border");
+    expect(container.querySelector('[data-testid="email-input"]').className).toContain("h-12 px-4");
+    expect(container.querySelector('[data-testid="auth-submit-button"]').className).toContain("h-12");
+  });
+
   it("resets a password only after submitting the emailed verification code", async () => {
     client.post.mockResolvedValueOnce({
       data: { message: "If an account exists for that email, a verification code has been sent." },
@@ -67,6 +79,9 @@ describe("sign-in page", () => {
     act(() => {
       container.querySelector('[data-testid="forgot-password-link"]').click();
     });
+    expect(container.querySelector('[data-testid="login-card"]').className).toContain("shadow-sm");
+    expect(container.querySelector('[data-testid="password-reset-email"]').className).toContain("h-12");
+    expect(container.querySelector('[data-testid="password-reset-request-submit"]').className).toContain("h-12");
     act(() => {
       const email = container.querySelector('[data-testid="password-reset-email"]');
       const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(email), "value").set;
@@ -82,6 +97,8 @@ describe("sign-in page", () => {
       email: "member@example.com",
     });
     expect(container.querySelector('[data-testid="password-reset-form"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="password-reset-code"]').className).toContain("h-12");
+    expect(container.querySelector('[data-testid="password-reset-submit"]').className).toContain("h-12");
 
     const setInput = (input, value) => {
       const setter = Object.getOwnPropertyDescriptor(

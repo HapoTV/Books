@@ -4,6 +4,17 @@ import client, { entityLogoUrl, formatApiErrorDetail } from "../api";
 import { UploadSimple, Trash, Buildings, Bank, Image as ImageIcon, FloppyDisk, ShieldCheck, EnvelopeSimple, CreditCard } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
+const COMPANY_DETAILS_FIELDS = [
+  "legal_name", "address", "tax_number", "company_reg_no", "registered_office",
+  "bank_account_name", "bank_name", "bank_account_number", "bank_branch_code", "bank_account_type",
+  "invoice_terms", "quote_terms",
+];
+
+const createCompanyDetailsForm = (entity) => COMPANY_DETAILS_FIELDS.reduce(
+  (values, field) => ({ ...values, [field]: entity?.[field] || "" }),
+  {},
+);
+
 export default function Settings() {
   const { entities, activeEntity, activeEntityId, loadEntities, user } = useAuth();
   const canEdit = activeEntity && ["owner", "admin"].includes(activeEntity.role);
@@ -239,13 +250,13 @@ function EmailAutomationCard({ entity, entityId, canEdit, onChange }) {
 }
 
 function CompanyDetailsForm({ entity, entityId, canEdit, onChange }) {
-  const FIELDS = ["legal_name", "address", "tax_number", "company_reg_no", "registered_office",
-    "bank_account_name", "bank_name", "bank_account_number", "bank_branch_code", "bank_account_type",
-    "invoice_terms", "quote_terms"];
-  const initial = () => FIELDS.reduce((a, k) => ({ ...a, [k]: entity?.[k] || "" }), {});
-  const [form, setForm] = useState(initial);
+  const entityRef = useRef(entity);
+  entityRef.current = entity;
+  const [form, setForm] = useState(() => createCompanyDetailsForm(entityRef.current));
   const [busy, setBusy] = useState(false);
-  React.useEffect(() => { setForm(initial()); /* eslint-disable-next-line */ }, [entity?.id]);
+  React.useEffect(() => {
+    setForm(createCompanyDetailsForm(entityRef.current));
+  }, [entity?.id]);
   if (!entity) return null;
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 

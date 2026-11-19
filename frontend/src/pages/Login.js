@@ -6,6 +6,10 @@ import { ArrowRight } from "@phosphor-icons/react";
 
 const BG =
   "https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?crop=entropy&cs=srgb&fm=jpg&q=85&w=1600";
+const AUTH_FORM_CLASS = "mt-7 space-y-5";
+const AUTH_LABEL_CLASS = "block text-xs font-semibold uppercase tracking-[0.08em] text-[#52525B]";
+const AUTH_INPUT_CLASS = "w-full mt-2 h-12 px-4 bg-white border border-[#E4E4E7] text-sm focus-klein";
+const AUTH_PRIMARY_BUTTON_CLASS = "w-full h-12 rounded-sm bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors duration-150 shadow-sm disabled:opacity-60";
 
 const getPasswordRequirements = (value) => [
   { id: "length", label: "At least 8 characters", met: value.length >= 8 },
@@ -229,9 +233,9 @@ export default function Login() {
       </div>
 
       {/* Right form panel */}
-      <div className="flex items-center justify-center p-8 bg-[#F4F4F5]">
-        <div className="w-full max-w-sm fade-up">
-          <div className="flex items-center mb-8" data-testid="landing-logo-wrap">
+      <div className="flex items-center justify-center p-5 sm:p-8 lg:p-12 bg-[#F4F4F5]">
+        <div data-testid="login-card" className="w-full max-w-md border border-[#E4E4E7] bg-white p-6 sm:p-8 lg:p-10 shadow-sm fade-up">
+          <div className="flex items-center mb-7" data-testid="landing-logo-wrap">
             <img src="/hapo-logo.webp" alt="hapo" className="h-14 w-auto object-contain" data-testid="landing-logo" />
           </div>
 
@@ -242,7 +246,7 @@ export default function Login() {
                 ? resetCodeSent ? "Choose a new password" : "Reset your password"
                 : inviteToken ? "Accept invitation" : "Sign in"}
           </h2>
-          <p className="text-[#52525B] text-sm mt-2">
+          <p className="text-[#52525B] text-sm leading-6 mt-3">
             {otpStep
               ? `We emailed a 6-digit code to ${otpEmail}. It expires in 10 minutes.`
               : forgotPassword
@@ -268,9 +272,9 @@ export default function Login() {
               </button>
             </div>
           ) : otpStep ? (
-            <form onSubmit={submitOtp} className="mt-8 space-y-4" data-testid="otp-form">
+            <form onSubmit={submitOtp} className={AUTH_FORM_CLASS} data-testid="otp-form">
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">6-digit code</label>
+                <label className={AUTH_LABEL_CLASS}>6-digit code</label>
                 <input
                   data-testid="otp-input"
                   value={code}
@@ -278,23 +282,23 @@ export default function Login() {
                   required
                   inputMode="numeric"
                   autoFocus
-                  className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-lg tracking-[0.5em] text-center focus-klein"
+                  className={`${AUTH_INPUT_CLASS} text-lg tracking-[0.5em] text-center`}
                   placeholder="______"
                 />
               </div>
               {error && (
                 <div data-testid="auth-error" className="text-sm text-[#E11D48] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2">{error}</div>
               )}
-              <button type="submit" disabled={loading || code.length < 6} data-testid="otp-submit-button" className="w-full bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm py-3 flex items-center justify-center gap-2 transition-colors duration-150 disabled:opacity-60">
+              <button type="submit" disabled={loading || code.length < 6} data-testid="otp-submit-button" className={AUTH_PRIMARY_BUTTON_CLASS}>
                 {loading ? "Verifying…" : "Verify & sign in"}{!loading && <ArrowRight size={16} weight="bold" />}
               </button>
               <button type="button" onClick={() => { setOtpStep(false); setCode(""); setError(""); }} data-testid="otp-back" className="w-full text-sm text-[#52525B] hover:text-[#002FA7]">← Back to sign in</button>
             </form>
           ) : forgotPassword ? (
             resetCodeSent ? (
-              <form onSubmit={submitPasswordReset} className="mt-8 space-y-4" data-testid="password-reset-form">
+              <form onSubmit={submitPasswordReset} className={AUTH_FORM_CLASS} data-testid="password-reset-form">
                 <div>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">6-digit email code</label>
+                  <label className={AUTH_LABEL_CLASS}>6-digit email code</label>
                   <input
                     data-testid="password-reset-code"
                     value={resetCode}
@@ -302,12 +306,12 @@ export default function Login() {
                     required
                     inputMode="numeric"
                     autoComplete="one-time-code"
-                    className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-lg tracking-[0.5em] text-center focus-klein"
+                    className={`${AUTH_INPUT_CLASS} text-lg tracking-[0.5em] text-center`}
                     placeholder="______"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">New password</label>
+                  <label className={AUTH_LABEL_CLASS}>New password</label>
                   <input
                     data-testid="password-reset-new-password"
                     type="password"
@@ -317,13 +321,13 @@ export default function Login() {
                     minLength={8}
                     maxLength={128}
                     autoComplete="new-password"
-                    className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein"
+                    className={AUTH_INPUT_CLASS}
                     placeholder="Enter a strong password"
                   />
                 </div>
                 <PasswordRequirements password={resetPassword} testIdPrefix="reset-password" />
                 <div>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Confirm new password</label>
+                  <label className={AUTH_LABEL_CLASS}>Confirm new password</label>
                   <input
                     data-testid="password-reset-confirm-password"
                     type="password"
@@ -333,7 +337,7 @@ export default function Login() {
                     minLength={8}
                     maxLength={128}
                     autoComplete="new-password"
-                    className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein"
+                    className={AUTH_INPUT_CLASS}
                     placeholder="Re-enter your new password"
                   />
                 </div>
@@ -343,7 +347,7 @@ export default function Login() {
                 {notice && (
                   <div data-testid="auth-notice" className="text-sm text-[#166534] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2">{notice}</div>
                 )}
-                <button type="submit" disabled={loading || resetCode.length < 6} data-testid="password-reset-submit" className="w-full bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm py-3 disabled:opacity-60">
+                <button type="submit" disabled={loading || resetCode.length < 6} data-testid="password-reset-submit" className={AUTH_PRIMARY_BUTTON_CLASS}>
                   {loading ? "Updating password…" : "Update password"}
                 </button>
                 <button type="button" onClick={resendPasswordResetCode} disabled={loading} data-testid="password-reset-resend" className="w-full text-sm text-[#002FA7] hover:underline disabled:opacity-50">
@@ -352,9 +356,9 @@ export default function Login() {
                 <button type="button" onClick={backToSignIn} className="w-full text-sm text-[#52525B] hover:text-[#002FA7]">← Back to sign in</button>
               </form>
             ) : (
-              <form onSubmit={requestPasswordReset} className="mt-8 space-y-4" data-testid="password-reset-request-form">
+              <form onSubmit={requestPasswordReset} className={AUTH_FORM_CLASS} data-testid="password-reset-request-form">
                 <div>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Email</label>
+                  <label className={AUTH_LABEL_CLASS}>Email</label>
                   <input
                     data-testid="password-reset-email"
                     type="email"
@@ -362,7 +366,7 @@ export default function Login() {
                     onChange={(event) => setEmail(event.target.value)}
                     required
                     autoComplete="email"
-                    className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein"
+                    className={AUTH_INPUT_CLASS}
                     placeholder="you@hapogroup.co.za"
                   />
                 </div>
@@ -372,16 +376,16 @@ export default function Login() {
                 {notice && (
                   <div data-testid="auth-notice" className="text-sm text-[#166534] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2">{notice}</div>
                 )}
-                <button type="submit" disabled={loading} data-testid="password-reset-request-submit" className="w-full bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm py-3 disabled:opacity-60">
+                <button type="submit" disabled={loading} data-testid="password-reset-request-submit" className={AUTH_PRIMARY_BUTTON_CLASS}>
                   {loading ? "Sending code…" : "Send verification code"}
                 </button>
                 <button type="button" onClick={backToSignIn} className="w-full text-sm text-[#52525B] hover:text-[#002FA7]">← Back to sign in</button>
               </form>
             )
           ) : (
-          <form onSubmit={submit} className="mt-8 space-y-4">
+          <form onSubmit={submit} className={AUTH_FORM_CLASS}>
             <div>
-              <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Email</label>
+              <label className={AUTH_LABEL_CLASS}>Email</label>
               <input
                 data-testid="email-input"
                 type="email"
@@ -389,12 +393,12 @@ export default function Login() {
                 onChange={(e) => setEmail(e.target.value)}
                 readOnly={!!inviteToken}
                 required
-                className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein"
+                className={AUTH_INPUT_CLASS}
                 placeholder="you@hapogroup.co.za"
               />
             </div>
             <div>
-              <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">{inviteToken ? "Create password" : "Password"}</label>
+              <label className={AUTH_LABEL_CLASS}>{inviteToken ? "Create password" : "Password"}</label>
               <input
                 data-testid="password-input"
                 type="password"
@@ -403,7 +407,7 @@ export default function Login() {
                 required
                 minLength={inviteToken ? 8 : undefined}
                 autoComplete={inviteToken ? "new-password" : "current-password"}
-                className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein"
+                className={AUTH_INPUT_CLASS}
                 placeholder={inviteToken ? "Enter a strong password" : "••••••••"}
               />
             </div>
@@ -412,7 +416,7 @@ export default function Login() {
             )}
             {inviteToken && (
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B]">Confirm password</label>
+                <label className={AUTH_LABEL_CLASS}>Confirm password</label>
                 <input
                   data-testid="confirm-password-input"
                   type="password"
@@ -421,7 +425,7 @@ export default function Login() {
                   required
                   minLength={8}
                   autoComplete="new-password"
-                  className="w-full mt-1 px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein"
+                  className={AUTH_INPUT_CLASS}
                   placeholder="Re-enter your password"
                 />
               </div>
@@ -443,7 +447,7 @@ export default function Login() {
               type="submit"
               disabled={loading || (!!inviteToken && !inviteReady)}
               data-testid="auth-submit-button"
-              className="w-full bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm py-3 flex items-center justify-center gap-2 transition-colors duration-150 disabled:opacity-60"
+              className={AUTH_PRIMARY_BUTTON_CLASS}
             >
               {loading ? "Please wait…" : inviteToken ? "Create password and continue" : "Sign in"}
               {!loading && <ArrowRight size={16} weight="bold" />}

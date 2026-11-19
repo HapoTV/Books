@@ -61,12 +61,28 @@ class FakeCollection:
         return SimpleNamespace(deleted_count=len(matching))
 
 
+class FakeCursor:
+    def __init__(self, documents):
+        self.documents = documents
+
+    async def to_list(self, _length=None):
+        return self.documents
+
+
 class FakeUsers:
     def __init__(self, user):
         self.user = user
 
     async def find_one(self, _query):
         return self.user
+
+    async def update_one(self, _query, changes, upsert=False):
+        self.user.update(changes.get("$set", {}))
+        for key, amount in changes.get("$inc", {}).items():
+            self.user[key] = self.user.get(key, 0) + amount
+        for key in changes.get("$unset", {}):
+            self.user.pop(key, None)
+        return SimpleNamespace(matched_count=1)
 
 
 @pytest.mark.parametrize("twofa_enabled", [None, False, True])
@@ -90,6 +106,147 @@ def test_login_always_requires_email_otp(monkeypatch, twofa_enabled):
 
     assert result == {"twofa_required": True, "email": user["email"]}
     assert issued == [user["email"]]
+
+
+def test_login_locks_account_after_five_failed_passwords(monkeypatch):
+    user = {
+        "_id": "user-1",
+        "email": "member@example.com",
+        "password_hash": "hashed",
+        "failed_login_attempts": 4,
+    }
+    users = FakeCollection([user])
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users))
+    monkeypatch.setattr(server, "verify_password", lambda _password, _hashed: False)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.login(
+            server.LoginInput(email=user["email"], password="wrong"),
+            Response(),
+        ))
+
+    assert exc.value.status_code == 423
+    assert "locked" in exc.value.detail.lower()
+    assert user["failed_login_attempts"] == 5
+    assert user["account_locked"] is True
+    assert "account_locked_at" in user
+
+
+def test_login_warns_when_three_attempts_remain(monkeypatch):
+    user = {
+        "_id": "user-1",
+        "email": "member@example.com",
+        "password_hash": "hashed",
+        "failed_login_attempts": 1,
+    }
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=FakeUsers(user)))
+    monkeypatch.setattr(server, "verify_password", lambda _password, _hashed: False)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.login(
+            server.LoginInput(email=user["email"], password="wrong"),
+            Response(),
+        ))
+
+    assert exc.value.status_code == 401
+    assert "3 attempts remaining" in exc.value.detail
+    assert "Super Admin must unlock it" in exc.value.detail
+    assert user["failed_login_attempts"] == 2
+    assert "account_locked" not in user
+
+
+def test_legacy_expired_lockout_remains_locked_until_admin_unlock(monkeypatch):
+    user = {
+        "_id": "user-1",
+        "email": "member@example.com",
+        "password_hash": "hashed",
+        "failed_login_attempts": 5,
+        "locked_until": (server.datetime.now(server.timezone.utc) - server.timedelta(seconds=1)).isoformat(),
+    }
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=FakeUsers(user)))
+    monkeypatch.setattr(server, "verify_password", lambda _password, _hashed: False)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.login(
+            server.LoginInput(email=user["email"], password="wrong"),
+            Response(),
+        ))
+
+    assert exc.value.status_code == 423
+    assert "Super Admin to unlock" in exc.value.detail
+    assert user["failed_login_attempts"] == 5
+    assert user["account_locked"] is True
+    assert "locked_until" not in user
+
+
+def test_team_list_shows_legacy_lock_even_when_old_timer_expired(monkeypatch):
+    user = {
+        "_id": ObjectId(),
+        "email": "member@example.com",
+        "failed_login_attempts": 5,
+        "locked_until": (server.datetime.now(server.timezone.utc) - server.timedelta(seconds=1)).isoformat(),
+    }
+
+    class TeamUsers(FakeCollection):
+        def find(self, _query=None, _projection=None):
+            return FakeCursor(self.documents)
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(
+        users=TeamUsers([user]),
+        user_entity_roles=TeamUsers(),
+    ))
+
+    members = asyncio.run(server.team_users(
+        user={"id": "admin-1", "is_super_admin": True},
+    ))
+
+    assert members[0]["is_locked"] is True
+    assert members[0]["failed_login_attempts"] == 5
+
+
+def test_locked_account_is_rejected_until_admin_unlock(monkeypatch):
+    user = {
+        "_id": "user-1",
+        "email": "member@example.com",
+        "password_hash": "hashed",
+        "failed_login_attempts": 5,
+        "account_locked": True,
+    }
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=FakeCollection([user])))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.login(
+            server.LoginInput(email=user["email"], password="correct"),
+            Response(),
+        ))
+
+    assert exc.value.status_code == 423
+    assert "Super Admin to unlock" in exc.value.detail
+
+
+def test_super_admin_unlock_clears_attempts_and_lockout(monkeypatch):
+    member_id = ObjectId()
+    users = FakeCollection([{
+        "_id": member_id,
+        "email": "member@example.com",
+        "failed_login_attempts": 5,
+        "account_locked": True,
+        "account_locked_at": server.datetime.now(server.timezone.utc).isoformat(),
+    }])
+    audit_log = FakeCollection()
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users, audit_log=audit_log))
+
+    result = asyncio.run(server.unlock_team_user(
+        server.UnlockAccountInput(user_id=str(member_id)),
+        user={"id": "admin-1", "full_name": "Admin", "is_super_admin": True},
+    ))
+
+    assert result == {"ok": True}
+    assert users.documents[0]["failed_login_attempts"] == 0
+    assert "account_locked" not in users.documents[0]
+    assert "account_locked_at" not in users.documents[0]
+    assert "locked_until" not in users.documents[0]
+    assert audit_log.documents[0]["action"] == "unlock_account"
 
 
 def test_users_cannot_disable_email_otp():

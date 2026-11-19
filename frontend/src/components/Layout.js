@@ -1,14 +1,12 @@
 import React from "react";
 import { useAuth } from "../context/AuthContext";
-import { EntitySwitcher } from "./EntitySwitcher";
+import { EntityMark, EntitySwitcher } from "./EntitySwitcher";
 import { useNavigate, useLocation, Link } from "react-router-dom";
-import { entityLogoUrl } from "../api";
 import {
   SquaresFour,
   ListBullets,
   BookOpen,
   SignOut,
-  Buildings,
   UsersThree,
   Receipt,
   AddressBook,
@@ -134,20 +132,18 @@ export function Layout({ children }) {
     <div className="min-h-screen bg-[#F4F4F5]">
       {/* Top nav */}
       <header className="sticky top-0 z-40 bg-white border-b border-[#E4E4E7]">
-        <div className="flex items-center h-16 px-6 gap-6">
+        <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-3 px-4 py-3 md:flex md:h-16 md:px-6 md:py-0 md:gap-4 lg:gap-6">
           <Link to="/dashboard" className="flex items-center gap-2 shrink-0" data-testid="brand-logo">
-            <div className="w-8 h-8 flex items-center justify-center" style={{ background: "var(--brand)" }}>
-              <Buildings size={20} weight="bold" color="#fff" />
-            </div>
-            <span className="font-chivo font-black text-lg tracking-tighter">HAPO</span>
+            <img src="/logos/Hapo2.svg" alt="" className="w-20 h-10 shrink-0 object-contain" />
+            <span className="font-chivo font-black text-lg tracking-tighter">Books</span>
           </Link>
 
-          <div className="flex-1 flex justify-center">
+          <div className="col-span-2 row-start-2 w-full md:row-auto md:flex md:flex-1 md:justify-center">
             <EntitySwitcher />
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <div className="text-right hidden sm:block">
+            <div className="text-right hidden lg:block">
               <div className="text-sm font-semibold leading-tight">{user?.full_name || "User"}</div>
               <div className="text-xs text-[#A1A1AA] leading-tight">{user?.email}</div>
             </div>
@@ -162,6 +158,7 @@ export function Layout({ children }) {
               className="p-2 hover:bg-[#F4F4F5] transition-colors duration-150 border border-transparent hover:border-[#E4E4E7]"
               data-testid="logout-button"
               title="Sign out"
+              aria-label="Sign out"
             >
               <SignOut size={18} weight="bold" />
             </button>
@@ -227,14 +224,12 @@ export function Layout({ children }) {
           </nav>
           {activeEntity && (
             <Link to="/settings" className="mt-8 mx-3 p-3 border border-[#E4E4E7] bg-[#F8F9FA] hover:border-[#002FA7] transition-colors duration-150 flex items-center gap-3" data-testid="active-entity-card">
-              <div className="w-10 h-10 shrink-0 border border-[#E4E4E7] bg-white flex items-center justify-center overflow-hidden">
-                {activeEntity.has_logo
-                  ? <img src={entityLogoUrl(activeEntity.id, activeEntity.logo_version)} alt="" className="w-full h-full object-contain" />
-                  : (activeEntity.entity_type === "holding" ? <Bank size={18} weight="bold" className="text-[#002FA7]" /> : <Buildings size={18} weight="bold" className="text-[#A1A1AA]" />)}
+              <div className="w-14 h-14 shrink-0 flex items-center justify-center overflow-hidden">
+                <EntityMark entity={activeEntity} size={56} compact />
               </div>
               <div className="min-w-0">
                 <div className="text-[10px] uppercase tracking-wider text-[#A1A1AA] font-semibold">Active Entity</div>
-                <div className="text-sm font-chivo font-bold leading-tight truncate">{activeEntity.name}</div>
+                <div className="text-xs font-chivo font-bold leading-tight break-words">{activeEntity.name}</div>
                 <div className="text-xs text-[#52525B]">
                   {activeEntity.base_currency} · {activeEntity.entity_type === "holding" ? "Holding" : "Subsidiary"}
                 </div>

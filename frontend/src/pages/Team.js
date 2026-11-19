@@ -5,6 +5,7 @@ import {
   ArrowsClockwise,
   CaretDown,
   Crown,
+  LockKeyOpen,
   MagnifyingGlass,
   ShieldCheck,
   Trash,
@@ -65,6 +66,23 @@ export default function Team() {
       setSavingAccess((current) => {
         const next = { ...current };
         delete next[key];
+        return next;
+      });
+    }
+  };
+
+  const unlockMember = async (member) => {
+    setSavingActions((current) => ({ ...current, [member.id]: true }));
+    try {
+      await client.post("/team/users/unlock", { user_id: member.id });
+      toast.success("Account unlocked");
+      await load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    } finally {
+      setSavingActions((current) => {
+        const next = { ...current };
+        delete next[member.id];
         return next;
       });
     }
@@ -211,6 +229,9 @@ export default function Team() {
                         {member.invitation_status === "pending" && (
                           <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E]">Invitation pending</span>
                         )}
+                        {member.is_locked && (
+                          <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 bg-[#FEE2E2] text-[#B91C1C]">Account locked</span>
+                        )}
                       </div>
                       <div className="text-xs text-[#71717A] truncate">{member.email}</div>
                     </div>
@@ -225,6 +246,18 @@ export default function Team() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+                    {member.is_locked && (
+                      <button
+                        type="button"
+                        data-testid={`unlock-member-${member.id}`}
+                        disabled={savingActions[member.id] === true}
+                        onClick={() => unlockMember(member)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#166534] border border-[#BBF7D0] hover:bg-[#F0FDF4] disabled:opacity-50"
+                      >
+                        <LockKeyOpen size={14} weight="bold" />
+                        Unlock account
+                      </button>
+                    )}
                     {member.invitation_status === "pending" && (
                       <button
                         type="button"
