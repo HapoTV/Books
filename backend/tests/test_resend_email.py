@@ -75,3 +75,32 @@ def test_resend_failure_is_reported_without_provider_fallback(monkeypatch):
         )
 
     assert exc.value.status_code == 502
+
+
+def test_email_templates_use_the_redesigned_shared_brand_and_shell():
+    login_code = email_util.render_otp_email("306144")
+    password_reset = email_util.render_password_reset_otp_email("123456")
+    invitation = email_util.render_invitation_email(
+        "New Member",
+        "member@example.com",
+        "https://books.example.com/#invite=secure-token",
+    )
+    invoice = email_util.render_email("Example Company", "Invoice", "Your invoice", [])
+    statement = email_util.render_statement_email(
+        "Example Company", "New Member", "Your statement", [], "0.00", "ZAR", "2026-11-26"
+    )
+
+    for html in (login_code, password_reset, invitation, invoice, statement):
+        assert "background:#EEF2FA" in html
+        assert "border-radius:20px" in html
+        assert "backdrop-filter:blur(20px)" in html
+        assert "ACCOUNTS" in html
+
+    assert ">Books</span>" in login_code
+    assert "background:rgba(226,235,255,0.74)" in login_code
+    assert "306144" in login_code and "5 minutes" in login_code
+    assert "123456" in password_reset and "choose a new password" in password_reset
+    assert "5 minutes" in password_reset
+    assert "Accept invitation" in invitation
+    assert 'href="https://books.example.com/#invite=secure-token"' in invitation
+    assert "Example Company" in invoice and "Example Company" in statement

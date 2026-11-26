@@ -40,6 +40,7 @@ from seed_data import HAPO_ENTITIES, STANDARD_COA
 from ai_service import generate_text
 from storage import init_storage, put_object, get_object, APP_NAME
 from email_util import (
+    OTP_EXPIRY_MINUTES,
     send_email, render_email, render_invitation_email, render_otp_email,
     render_password_reset_otp_email,
     render_statement_email,
@@ -62,6 +63,7 @@ PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
 PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
 INVITATION_EXPIRY_DAYS = 7
 LOGIN_FAILURE_LIMIT = 5
+LOGIN_OTP_RESEND_COOLDOWN_SECONDS = 60
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +81,10 @@ class UnlockAccountInput(BaseModel):
 class TwoFAVerifyInput(BaseModel):
     email: EmailStr
     code: str
+
+
+class LoginOTPResendInput(BaseModel):
+    email: EmailStr
 
 
 class PasswordResetRequestInput(BaseModel):
@@ -309,15 +315,16 @@ async def accept_invitation(body: AcceptInvitationInput):
     return {"twofa_required": True, "email": invitation["email"]}
 
 
-async def _issue_login_otp(email: str):
+async def _issue_login_otp(email: str, resend_count: int = 0):
     code = f"{secrets.randbelow(1000000):06d}"
     code_hash = hashlib.sha256(code.encode()).hexdigest()
-    expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(minutes=OTP_EXPIRY_MINUTES)).isoformat()
     await db.otp_codes.delete_many({"email": email})
     await db.otp_codes.insert_one({"email": email, "code_hash": code_hash, "expires_at": expires,
-                                   "attempts": 0, "purpose": "login",
-                                   "created_at": datetime.now(timezone.utc).isoformat()})
-    html = render_otp_email(code, minutes=10)
+                                   "attempts": 0, "purpose": "login", "resend_count": resend_count,
+                                   "created_at": now.isoformat()})
+    html = render_otp_email(code, minutes=OTP_EXPIRY_MINUTES)
     await send_email(to=email, subject="Your Hapo Group login code", html=html, cc=False)
 
 
@@ -337,7 +344,7 @@ async def _issue_password_reset_otp(email: str) -> bool:
     await db.otp_codes.insert_one({
         "email": email,
         "code_hash": hashlib.sha256(code.encode()).hexdigest(),
-        "expires_at": (now + timedelta(minutes=10)).isoformat(),
+        "expires_at": (now + timedelta(minutes=OTP_EXPIRY_MINUTES)).isoformat(),
         "attempts": 0,
         "purpose": "password_reset",
         "created_at": now.isoformat(),
@@ -345,7 +352,7 @@ async def _issue_password_reset_otp(email: str) -> bool:
     await send_email(
         to=email,
         subject="Reset your Hapo Books password",
-        html=render_password_reset_otp_email(code, minutes=10),
+        html=render_password_reset_otp_email(code, minutes=OTP_EXPIRY_MINUTES),
         cc=False,
     )
     return True
@@ -431,6 +438,38 @@ async def login(body: LoginInput, response: Response):
     return {"twofa_required": True, "email": email}
 
 
+@api.post("/auth/2fa/resend")
+async def resend_login_otp(body: LoginOTPResendInput):
+    email = body.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    rec = await db.otp_codes.find_one({"email": email})
+    if not user or not user.get("password_hash") or not rec or rec.get("purpose", "login") != "login":
+        raise HTTPException(status_code=400, detail="No active sign-in request. Please sign in again.")
+
+    resend_count = max(0, int(rec.get("resend_count", 0)))
+    if resend_count:
+        try:
+            created_at = datetime.fromisoformat(rec["created_at"])
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            elapsed = (datetime.now(timezone.utc) - created_at).total_seconds()
+            remaining = LOGIN_OTP_RESEND_COOLDOWN_SECONDS - elapsed
+            if remaining > 0:
+                wait_seconds = max(1, int(remaining + 0.999))
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Please wait {wait_seconds} seconds before requesting another code.",
+                )
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    await _issue_login_otp(email, resend_count=resend_count + 1)
+    return {
+        "ok": True,
+        "message": f"A new sign-in code was sent. It expires in {OTP_EXPIRY_MINUTES} minutes.",
+    }
+
+
 @api.post("/auth/2fa/verify")
 async def verify_2fa(body: TwoFAVerifyInput, response: Response):
     email = body.email.lower().strip()
@@ -443,11 +482,11 @@ async def verify_2fa(body: TwoFAVerifyInput, response: Response):
     if rec.get("purpose", "login") != "login":
         raise HTTPException(status_code=400, detail="No sign-in code was requested. Please sign in again.")
     if datetime.now(timezone.utc) > datetime.fromisoformat(rec["expires_at"]):
-        await db.otp_codes.delete_many({"email": email})
-        raise HTTPException(status_code=400, detail="That code has expired. Please sign in again.")
+        await db.otp_codes.update_one({"email": email}, {"$unset": {"code_hash": ""}})
+        raise HTTPException(status_code=400, detail="That code has expired. Request a new code or sign in again.")
     if rec.get("attempts", 0) >= 5:
-        await db.otp_codes.delete_many({"email": email})
-        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please sign in again.")
+        await db.otp_codes.update_one({"email": email}, {"$unset": {"code_hash": ""}})
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Request a new code or sign in again.")
     if hashlib.sha256(body.code.strip().encode()).hexdigest() != rec["code_hash"]:
         await db.otp_codes.update_one({"email": email}, {"$inc": {"attempts": 1}})
         raise HTTPException(status_code=401, detail="Incorrect code. Please try again.")
@@ -1857,7 +1896,27 @@ async def team_users(user: dict = Depends(current_user)):
     for r in all_roles:
         roles_by_user.setdefault(r["user_id"], {})[r["entity_id"]] = r["role"]
     out = []
+    now = datetime.now(timezone.utc)
     for u in users:
+        invitation_status = u.get("invitation_status", "active")
+        if invitation_status == "pending":
+            try:
+                expires_at = datetime.fromisoformat(u["invitation_expires_at"])
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                expired = now >= expires_at
+            except (KeyError, TypeError, ValueError):
+                expired = True
+            if expired:
+                await db.users.update_one(
+                    {"_id": u["_id"], "invitation_status": "pending"},
+                    {
+                        "$set": {"invitation_status": "expired"},
+                        "$unset": {"invitation_token_hash": "", "invitation_expires_at": ""},
+                    },
+                )
+                invitation_status = "expired"
+
         uid = str(u["_id"])
         failed_attempts = int(u.get("failed_login_attempts", 0))
         is_locked = (
@@ -1870,7 +1929,7 @@ async def team_users(user: dict = Depends(current_user)):
             "full_name": u.get("full_name"),
             "roles": roles_by_user.get(uid, {}),
             "is_super_admin": u.get("is_super_admin") is True,
-            "invitation_status": u.get("invitation_status", "active"),
+            "invitation_status": invitation_status,
             "is_locked": is_locked,
             "failed_login_attempts": failed_attempts,
         })
@@ -1898,7 +1957,7 @@ async def team_invite(body: InviteInput, request: Request, user: dict = Depends(
             raise HTTPException(status_code=404, detail="Entity not found")
     email = body.email.lower().strip()
     existing = await db.users.find_one({"email": email})
-    if existing and existing.get("invitation_status") != "pending":
+    if existing and existing.get("invitation_status") not in {"pending", "expired"}:
         raise HTTPException(status_code=409, detail="This email already has an account")
 
     full_name = (body.full_name or "").strip() or email.split("@", 1)[0]

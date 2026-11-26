@@ -72,9 +72,9 @@ export function EntitySwitcher() {
         aria-controls="entity-switcher-dropdown"
       >
         <EntityMark entity={activeEntity} size={34} />
-        <div className="flex-1 text-left">
-          <div className="font-chivo font-bold text-sm leading-tight tracking-tight">{activeEntity.name}</div>
-          <div className="text-[9px] uppercase tracking-wider text-[#A1A1AA]">
+        <div className="flex-1 min-w-0 text-left">
+          <div className="font-chivo font-bold text-sm leading-tight tracking-tight truncate">{activeEntity.name}</div>
+          <div className="text-[9px] uppercase tracking-wider text-[#A1A1AA] truncate">
             {activeEntity.entity_type === "holding" ? "Holding · Consolidation" : "Subsidiary"}
           </div>
         </div>
@@ -83,7 +83,7 @@ export function EntitySwitcher() {
 
       {open && (
         <div
-          className="absolute top-full left-0 mt-1 w-full bg-white border border-[#E4E4E7] shadow-sm z-50 max-h-[70vh] overflow-auto"
+          className="entity-switcher-dropdown absolute top-full left-0 z-50 mt-1 max-h-[70vh] w-full overflow-auto"
           id="entity-switcher-dropdown"
           data-testid="entity-switcher-dropdown"
         >

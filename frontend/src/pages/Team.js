@@ -189,6 +189,8 @@ export default function Team() {
           const expanded = expandedUserId === member.id;
           const memberName = member.full_name || member.email;
           const hasOwnerRole = Object.values(memberRoles).includes("owner");
+          const invitationPending = member.invitation_status === "pending";
+          const invitationExpired = member.invitation_status === "expired";
           const privilegeLabel = member.is_super_admin ? "Super Admin" : hasOwnerRole ? "Owner" : "";
           const initials = memberName
             .split(/\s+/)
@@ -226,8 +228,11 @@ export default function Team() {
                             <Crown size={16} weight="fill" aria-hidden="true" />
                           </span>
                         )}
-                        {member.invitation_status === "pending" && (
+                        {invitationPending && (
                           <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E]">Invitation pending</span>
+                        )}
+                        {invitationExpired && (
+                          <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 bg-[#FEE2E2] text-[#B91C1C]">Invitation expired</span>
                         )}
                         {member.is_locked && (
                           <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 bg-[#FEE2E2] text-[#B91C1C]">Account locked</span>
@@ -258,7 +263,7 @@ export default function Team() {
                         Unlock account
                       </button>
                     )}
-                    {member.invitation_status === "pending" && (
+                    {(invitationPending || invitationExpired) && (
                       <button
                         type="button"
                         data-testid={`resend-invite-${member.id}`}

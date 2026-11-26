@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useNavigate } from "react-router-dom";
 import client, { formatApiErrorDetail } from "../api";
-import { ArrowRight } from "@phosphor-icons/react";
+import { ArrowRight, Eye, EyeSlash } from "@phosphor-icons/react";
 
 const BG =
   "https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?crop=entropy&cs=srgb&fm=jpg&q=85&w=1600";
@@ -10,6 +10,7 @@ const AUTH_FORM_CLASS = "mt-7 space-y-5";
 const AUTH_LABEL_CLASS = "block text-xs font-semibold uppercase tracking-[0.08em] text-[#52525B]";
 const AUTH_INPUT_CLASS = "w-full mt-2 h-12 px-4 bg-white border border-[#E4E4E7] text-sm focus-klein";
 const AUTH_PRIMARY_BUTTON_CLASS = "w-full h-12 rounded-sm bg-[#002FA7] hover:bg-[#00227A] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors duration-150 shadow-sm disabled:opacity-60";
+const OTP_EXPIRY_MINUTES = 5;
 
 const getPasswordRequirements = (value) => [
   { id: "length", label: "At least 8 characters", met: value.length >= 8 },
@@ -41,6 +42,31 @@ function PasswordRequirements({ password, testIdPrefix }) {
   );
 }
 
+function PasswordInput({ dataTestId, className, ...props }) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="password-field">
+      <input
+        {...props}
+        data-testid={dataTestId}
+        type={visible ? "text" : "password"}
+        className={className}
+      />
+      <button
+        type="button"
+        className="password-field__toggle"
+        onClick={() => setVisible((current) => !current)}
+        aria-label={visible ? "Hide password" : "Show password"}
+        aria-pressed={visible}
+        data-testid={`${dataTestId}-visibility-toggle`}
+      >
+        {visible ? <EyeSlash size={18} /> : <Eye size={18} />}
+      </button>
+    </div>
+  );
+}
+
 export default function Login() {
   const { login, verify2fa } = useAuth();
   const navigate = useNavigate();
@@ -52,6 +78,9 @@ export default function Login() {
   const [otpStep, setOtpStep] = useState(false);
   const [otpEmail, setOtpEmail] = useState("");
   const [code, setCode] = useState("");
+  const otpInputRef = useRef(null);
+  const [resendingOtp, setResendingOtp] = useState(false);
+  const [otpResendCooldown, setOtpResendCooldown] = useState(0);
   const [inviteToken, setInviteToken] = useState(() =>
     new URLSearchParams(window.location.hash.slice(1)).get("invite") || ""
   );
@@ -85,6 +114,14 @@ export default function Login() {
       });
   }, [inviteToken]);
 
+  useEffect(() => {
+    if (!otpStep || otpResendCooldown === 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setOtpResendCooldown((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpStep, otpResendCooldown]);
+
   const submit = async (e) => {
     e.preventDefault();
     setError("");
@@ -110,6 +147,7 @@ export default function Login() {
         setPassword("");
         setConfirmPassword("");
         setOtpStep(true);
+        setOtpResendCooldown(0);
         return;
       }
 
@@ -117,6 +155,7 @@ export default function Login() {
       if (res?.twofa_required) {
         setOtpEmail(res.email || email);
         setOtpStep(true);
+        setOtpResendCooldown(0);
         setLoading(false);
         return;
       }
@@ -139,6 +178,23 @@ export default function Login() {
       setError(formatApiErrorDetail(err.response?.data?.detail) || err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const resendLoginCode = async () => {
+    setError("");
+    setNotice("");
+    setResendingOtp(true);
+    try {
+      const { data } = await client.post("/auth/2fa/resend", { email: otpEmail });
+      setCode("");
+      otpInputRef.current?.focus();
+      setNotice(data.message || `A new sign-in code was sent. It expires in ${OTP_EXPIRY_MINUTES} minutes.`);
+      setOtpResendCooldown(60);
+    } catch (err) {
+      setError(formatApiErrorDetail(err.response?.data?.detail) || err.message);
+    } finally {
+      setResendingOtp(false);
     }
   };
 
@@ -214,11 +270,14 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen grid lg:grid-cols-2">
+    <div className="auth-shell min-h-screen grid lg:grid-cols-2">
       {/* Left brand panel */}
-      <div className="relative hidden lg:flex flex-col justify-between p-12 bg-[#002FA7] overflow-hidden">
+      <div className="auth-visual relative hidden lg:flex flex-col justify-between p-12 bg-[#002FA7] overflow-hidden">
         <img src={BG} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 mix-blend-overlay" />
-        <div className="relative flex items-center gap-3" data-testid="landing-brand-side" />
+        <div className="relative flex items-center gap-3" data-testid="landing-brand-side">
+          <img src="/hapo-logo.webp" alt="" className="auth-brand-logo" />
+          <span className="font-chivo font-bold text-white text-lg">Books</span>
+        </div>
         <div className="relative">
           <h1 className="font-chivo font-black text-white text-5xl tracking-tighter leading-[1.05]">
             Multi-entity<br />accounting,<br />consolidated.
@@ -233,8 +292,8 @@ export default function Login() {
       </div>
 
       {/* Right form panel */}
-      <div className="flex items-center justify-center p-5 sm:p-8 lg:p-12 bg-[#F4F4F5]">
-        <div data-testid="login-card" className="w-full max-w-md border border-[#E4E4E7] bg-white p-6 sm:p-8 lg:p-10 shadow-sm fade-up">
+      <div className="auth-main flex items-center justify-center p-5 sm:p-8 lg:p-12 bg-[#F4F4F5]">
+        <div data-testid="login-card" className="auth-card w-full max-w-md border border-[#E4E4E7] bg-white p-6 sm:p-8 lg:p-10 shadow-sm fade-up">
           <div className="flex items-center mb-7" data-testid="landing-logo-wrap">
             <img src="/hapo-logo.webp" alt="hapo" className="h-14 w-auto object-contain" data-testid="landing-logo" />
           </div>
@@ -248,7 +307,7 @@ export default function Login() {
           </h2>
           <p className="text-[#52525B] text-sm leading-6 mt-3">
             {otpStep
-              ? `We emailed a 6-digit code to ${otpEmail}. It expires in 10 minutes.`
+              ? `We emailed a 6-digit code to ${otpEmail}. It expires in ${OTP_EXPIRY_MINUTES} minutes.`
               : forgotPassword
                 ? resetCodeSent
                   ? `If an account exists for ${email}, a verification code has been sent. Enter it below to reset your password.`
@@ -274,8 +333,10 @@ export default function Login() {
           ) : otpStep ? (
             <form onSubmit={submitOtp} className={AUTH_FORM_CLASS} data-testid="otp-form">
               <div>
-                <label className={AUTH_LABEL_CLASS}>6-digit code</label>
+                <label htmlFor="otp-code" className={AUTH_LABEL_CLASS}>6-digit code</label>
                 <input
+                  id="otp-code"
+                  ref={otpInputRef}
                   data-testid="otp-input"
                   value={code}
                   onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -289,17 +350,34 @@ export default function Login() {
               {error && (
                 <div data-testid="auth-error" className="text-sm text-[#E11D48] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2">{error}</div>
               )}
-              <button type="submit" disabled={loading || code.length < 6} data-testid="otp-submit-button" className={AUTH_PRIMARY_BUTTON_CLASS}>
+              {notice && (
+                <div data-testid="auth-notice" className="text-sm text-[#166534] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2">{notice}</div>
+              )}
+              <button type="submit" disabled={loading || resendingOtp || code.length < 6} data-testid="otp-submit-button" className={AUTH_PRIMARY_BUTTON_CLASS}>
                 {loading ? "Verifying…" : "Verify & sign in"}{!loading && <ArrowRight size={16} weight="bold" />}
               </button>
-              <button type="button" onClick={() => { setOtpStep(false); setCode(""); setError(""); }} data-testid="otp-back" className="w-full text-sm text-[#52525B] hover:text-[#002FA7]">← Back to sign in</button>
+              <button
+                type="button"
+                onClick={resendLoginCode}
+                disabled={loading || resendingOtp || otpResendCooldown > 0}
+                data-testid="otp-resend-button"
+                className="w-full text-sm text-[#002FA7] hover:underline disabled:opacity-50 disabled:no-underline"
+              >
+                {resendingOtp
+                  ? "Sending new code…"
+                  : otpResendCooldown > 0
+                    ? `Resend code in ${otpResendCooldown}s`
+                    : "Didn’t receive a code? Resend"}
+              </button>
+              <button type="button" onClick={() => { setOtpStep(false); setCode(""); setError(""); setNotice(""); setOtpResendCooldown(0); }} data-testid="otp-back" className="w-full text-sm text-[#52525B] hover:text-[#002FA7]">← Back to sign in</button>
             </form>
           ) : forgotPassword ? (
             resetCodeSent ? (
               <form onSubmit={submitPasswordReset} className={AUTH_FORM_CLASS} data-testid="password-reset-form">
                 <div>
-                  <label className={AUTH_LABEL_CLASS}>6-digit email code</label>
+                  <label htmlFor="password-reset-code" className={AUTH_LABEL_CLASS}>6-digit email code</label>
                   <input
+                    id="password-reset-code"
                     data-testid="password-reset-code"
                     value={resetCode}
                     onChange={(event) => setResetCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -311,10 +389,10 @@ export default function Login() {
                   />
                 </div>
                 <div>
-                  <label className={AUTH_LABEL_CLASS}>New password</label>
-                  <input
-                    data-testid="password-reset-new-password"
-                    type="password"
+                  <label htmlFor="password-reset-new-password" className={AUTH_LABEL_CLASS}>New password</label>
+                  <PasswordInput
+                    id="password-reset-new-password"
+                    dataTestId="password-reset-new-password"
                     value={resetPassword}
                     onChange={(event) => setResetPassword(event.target.value)}
                     required
@@ -327,10 +405,10 @@ export default function Login() {
                 </div>
                 <PasswordRequirements password={resetPassword} testIdPrefix="reset-password" />
                 <div>
-                  <label className={AUTH_LABEL_CLASS}>Confirm new password</label>
-                  <input
-                    data-testid="password-reset-confirm-password"
-                    type="password"
+                  <label htmlFor="password-reset-confirm-password" className={AUTH_LABEL_CLASS}>Confirm new password</label>
+                  <PasswordInput
+                    id="password-reset-confirm-password"
+                    dataTestId="password-reset-confirm-password"
                     value={resetConfirmPassword}
                     onChange={(event) => setResetConfirmPassword(event.target.value)}
                     required
@@ -358,8 +436,9 @@ export default function Login() {
             ) : (
               <form onSubmit={requestPasswordReset} className={AUTH_FORM_CLASS} data-testid="password-reset-request-form">
                 <div>
-                  <label className={AUTH_LABEL_CLASS}>Email</label>
+                  <label htmlFor="password-reset-email" className={AUTH_LABEL_CLASS}>Email</label>
                   <input
+                    id="password-reset-email"
                     data-testid="password-reset-email"
                     type="email"
                     value={email}
@@ -385,8 +464,9 @@ export default function Login() {
           ) : (
           <form onSubmit={submit} className={AUTH_FORM_CLASS}>
             <div>
-              <label className={AUTH_LABEL_CLASS}>Email</label>
+              <label htmlFor="email-input" className={AUTH_LABEL_CLASS}>Email</label>
               <input
+                id="email-input"
                 data-testid="email-input"
                 type="email"
                 value={email}
@@ -398,10 +478,10 @@ export default function Login() {
               />
             </div>
             <div>
-              <label className={AUTH_LABEL_CLASS}>{inviteToken ? "Create password" : "Password"}</label>
-              <input
-                data-testid="password-input"
-                type="password"
+              <label htmlFor="password-input" className={AUTH_LABEL_CLASS}>{inviteToken ? "Create password" : "Password"}</label>
+              <PasswordInput
+                id="password-input"
+                dataTestId="password-input"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -416,10 +496,10 @@ export default function Login() {
             )}
             {inviteToken && (
               <div>
-                <label className={AUTH_LABEL_CLASS}>Confirm password</label>
-                <input
-                  data-testid="confirm-password-input"
-                  type="password"
+                <label htmlFor="confirm-password-input" className={AUTH_LABEL_CLASS}>Confirm password</label>
+                <PasswordInput
+                  id="confirm-password-input"
+                  dataTestId="confirm-password-input"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   required

@@ -52,7 +52,7 @@ export default function Dashboard() {
     : [];
 
   return (
-    <div className="p-8">
+    <div className="dashboard-page p-8">
       <div className="flex items-end justify-between mb-8">
         <div>
           <div className="text-xs uppercase tracking-widest text-[#A1A1AA] font-semibold">Overview</div>
@@ -121,7 +121,7 @@ export default function Dashboard() {
 
       {/* Net income + chart */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mt-4">
-        <div className="bg-[#09090B] text-white p-6 lg:col-span-1 flex flex-col justify-between min-h-[200px]">
+        <div className="dashboard-net-card text-white p-6 lg:col-span-1 flex flex-col justify-between min-h-[200px]">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-white/50 font-semibold">Net Income</span>
             <Receipt size={18} weight="bold" className="text-white/50" />

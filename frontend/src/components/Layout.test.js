@@ -137,4 +137,38 @@ describe("Layout navigation sections", () => {
     expect(reportsToggle.getAttribute("aria-expanded")).toBe("false");
     expect(reportsItems.hidden).toBe(true);
   });
+
+  it("persists the compact sidebar state", () => {
+    renderLayout();
+
+    const collapseToggle = container.querySelector('[data-testid="sidebar-collapse-toggle"]');
+    const sidebar = container.querySelector('[data-testid="app-sidebar"]');
+
+    act(() => collapseToggle.click());
+
+    expect(collapseToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(sidebar.className).toContain("is-collapsed");
+    expect(localStorage.getItem("hapo_sidebar_collapsed")).toBe("true");
+  });
+
+  it("opens and closes the mobile navigation", () => {
+    renderLayout();
+
+    const openToggle = container.querySelector('[data-testid="mobile-sidebar-toggle"]');
+    const sidebar = container.querySelector('[data-testid="app-sidebar"]');
+
+    act(() => openToggle.click());
+    expect(openToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(sidebar.className).toContain("is-open");
+    expect(container.querySelector('[data-testid="mobile-sidebar-backdrop"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="app-sidebar"]').className).not.toContain("is-open");
+
+    act(() => openToggle.click());
+    act(() => container.querySelector('[data-testid="mobile-sidebar-close"]').click());
+    expect(container.querySelector('[data-testid="app-sidebar"]').className).not.toContain("is-open");
+  });
 });

@@ -33,6 +33,7 @@ export default function OpeningBalances() {
   const totalDr = rows.reduce((s, r) => s + (parseFloat(r.debit) || 0), 0);
   const totalCr = rows.reduce((s, r) => s + (parseFloat(r.credit) || 0), 0);
   const diff = totalDr - totalCr;
+  const validRows = rows.filter((r) => r.account_id && ((parseFloat(r.debit) || 0) !== 0 || (parseFloat(r.credit) || 0) !== 0));
 
   const setRow = (i, patch) => setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   const addRow = () => setRows((rs) => [...rs, { account_id: accounts[0]?.id || "", debit: 0, credit: 0 }]);
@@ -64,13 +65,12 @@ export default function OpeningBalances() {
   };
 
   const save = async () => {
-    const valid = rows.filter((r) => r.account_id && ((parseFloat(r.debit) || 0) !== 0 || (parseFloat(r.credit) || 0) !== 0));
-    if (valid.length === 0) { toast.error("Add at least one account with a balance"); return; }
+    if (validRows.length === 0) { toast.error("Add at least one account with a balance"); return; }
     setSaving(true);
     try {
       const r = await client.post(`/entities/${activeEntityId}/opening-balances`, {
         as_of_date: asOf,
-        rows: valid.map((v) => ({ account_id: v.account_id, debit: parseFloat(v.debit) || 0, credit: parseFloat(v.credit) || 0 })),
+        rows: validRows.map((v) => ({ account_id: v.account_id, debit: parseFloat(v.debit) || 0, credit: parseFloat(v.credit) || 0 })),
       });
       toast.success(`Opening balances posted — ${r.data.lines} lines`);
       setExisting({ id: "posted" });
@@ -141,14 +141,17 @@ export default function OpeningBalances() {
 
       <div className="mt-4 flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-4">
-          <button onClick={addRow} className="flex items-center gap-1 text-sm font-semibold text-[#002FA7] hover:underline"><Plus size={14} weight="bold" /> Add row</button>
+          <button onClick={addRow} data-testid="ob-add-row" className="flex items-center gap-1 text-sm font-semibold text-[#002FA7] hover:underline"><Plus size={14} weight="bold" /> Add row</button>
           {Math.abs(diff) > 0.009 && <span className="text-xs text-[#D97706]" data-testid="ob-diff-note">Out of balance by {zar(Math.abs(diff))} — the difference will post to Retained Earnings.</span>}
           {Math.abs(diff) <= 0.009 && rows.length > 0 && <span className="text-xs text-[#009951]">Balanced ✓</span>}
         </div>
         {canEdit && (
-          <button onClick={save} disabled={saving} data-testid="ob-save" className="flex items-center gap-1.5 text-sm font-semibold px-5 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white disabled:opacity-50">
-            <FloppyDisk size={16} weight="bold" /> {saving ? "Posting…" : "Post Opening Balances"}
-          </button>
+          <div className="flex items-center gap-3">
+            {!validRows.length && <span className="text-xs text-[#A1A1AA]" data-testid="ob-save-hint">Add a non-zero balance to enable posting.</span>}
+            <button onClick={save} disabled={saving || !validRows.length} data-testid="ob-save" className="flex items-center gap-1.5 text-sm font-semibold px-5 py-2.5 bg-[#002FA7] hover:bg-[#00227A] text-white disabled:opacity-50">
+              <FloppyDisk size={16} weight="bold" /> {saving ? "Posting…" : "Post Opening Balances"}
+            </button>
+          </div>
         )}
       </div>
     </div>

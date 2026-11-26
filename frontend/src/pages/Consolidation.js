@@ -73,7 +73,12 @@ export default function Consolidation() {
             </ResponsiveContainer>
           </div>
 
-          <div className="bg-white border border-[#E4E4E7] overflow-x-auto">
+          <div
+            className="bg-white border border-[#E4E4E7] overflow-x-auto focus-klein"
+            role="region"
+            aria-label="Group results by subsidiary"
+            tabIndex={0}
+          >
             <table className="w-full min-w-[820px]">
               <thead>
                 <tr className="border-b border-[#E4E4E7]">
@@ -115,7 +120,13 @@ export default function Consolidation() {
       {tab === "pl" && pl && <ConsolTable data={pl} sections={[["Revenue", pl.revenue, pl.revenue_totals], ["Expenses", pl.expense, pl.expense_totals]]} />}
       {tab === "bs" && bs && <ConsolTable data={bs} sections={[["Assets", bs.assets, bs.asset_totals], ["Liabilities", bs.liabilities, bs.liability_totals], ["Equity", bs.equity, bs.equity_totals]]} />}
       {tab === "cf" && cf && (
-        <div className="bg-white border border-[#E4E4E7] overflow-x-auto" data-testid="consol-cash-flow">
+        <div
+          className="bg-white border border-[#E4E4E7] overflow-x-auto focus-klein"
+          role="region"
+          aria-label="Consolidated cash flow by subsidiary"
+          tabIndex={0}
+          data-testid="consol-cash-flow"
+        >
           <table className="w-full min-w-[820px]">
             <thead>
               <tr className="border-b border-[#E4E4E7]">
@@ -156,7 +167,12 @@ export default function Consolidation() {
 function ConsolTable({ data, sections }) {
   const subs = data.subsidiaries;
   return (
-    <div className="bg-white border border-[#E4E4E7] overflow-x-auto">
+    <div
+      className="bg-white border border-[#E4E4E7] overflow-x-auto focus-klein"
+      role="region"
+      aria-label="Consolidated financial data by subsidiary"
+      tabIndex={0}
+    >
       <table className="w-full min-w-[900px]">
         <thead>
           <tr className="border-b border-[#E4E4E7]">

@@ -97,7 +97,7 @@ export default function BillEditor() {
   };
 
   return (
-    <div className="p-8 pb-28">
+    <div className="document-editor-page p-8 pb-28">
       <button onClick={() => navigate("/bills")} data-testid="back-to-bills" className="flex items-center gap-1.5 text-sm text-[#52525B] hover:text-[#002FA7] transition-colors duration-150 mb-4">
         <ArrowLeft size={16} weight="bold" /> Back to bills
       </button>
@@ -197,9 +197,9 @@ export default function BillEditor() {
         </div>
       </div>
 
-      <div className="fixed bottom-0 left-0 md:left-56 right-0 bg-white border-t border-[#E4E4E7] px-8 py-3 flex items-center justify-between z-30">
+      <div className="document-editor-footer bottom-0 right-0 bg-white border-t border-[#E4E4E7] px-4 sm:px-8 py-3 flex flex-wrap items-center justify-between gap-3 z-30">
         <div className="text-sm text-[#52525B]">Total payable: <span className="font-chivo font-bold text-[#09090B]">{fmt(total)}</span>{currency !== "ZAR" && <span className="text-[#A1A1AA]"> · ≈ R {zarPlain(total * (parseFloat(exchangeRate) || 1))}</span>}</div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button onClick={() => save("draft")} disabled={saving} data-testid="save-bill-draft-button" className="flex items-center gap-2 border border-[#E4E4E7] hover:bg-[#F8F9FA] text-sm font-semibold px-5 py-2.5 transition-colors duration-150 disabled:opacity-50"><FloppyDisk size={16} weight="bold" /> Save Draft</button>
           <button onClick={() => save("awaiting")} disabled={saving || rateInvalid} data-testid="approve-bill-save-button" className="flex items-center gap-2 bg-[#002FA7] hover:bg-[#00227A] text-white text-sm font-semibold px-5 py-2.5 transition-colors duration-150 disabled:opacity-50"><CheckCircle size={16} weight="bold" /> Approve & Post</button>
         </div>

@@ -36,7 +36,7 @@ export default function TrialBalance() {
         <div className="flex items-end gap-2">
           <div>
             <label className="text-xs font-semibold uppercase tracking-wider text-[#52525B] block mb-1">As of date</label>
-            <input type="date" data-testid="trial-balance-date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein" />
+            <input type="date" lang="en-ZA" data-testid="trial-balance-date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="px-3 py-2.5 bg-white border border-[#E4E4E7] text-sm focus-klein" />
           </div>
           <button onClick={() => exportFile("pdf")} data-testid="export-tb-pdf" className="flex items-center gap-1.5 text-sm font-medium px-3 py-2.5 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150"><FilePdf size={16} weight="bold" /> PDF</button>
           <button onClick={() => exportFile("excel")} data-testid="export-tb-excel" className="flex items-center gap-1.5 text-sm font-medium px-3 py-2.5 bg-white border border-[#E4E4E7] hover:border-[#002FA7] transition-colors duration-150"><FileXls size={16} weight="bold" /> Excel</button>

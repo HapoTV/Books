@@ -64,8 +64,14 @@ export default function AuditTrail() {
         <div><label className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">To</label><input data-testid="audit-to" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="block mt-1 px-3 py-2 bg-white border border-[#E4E4E7] text-sm focus-klein" /></div>
       </div>
 
-      <div className="bg-white border border-[#E4E4E7]">
-        <table className="w-full">
+      <div
+        className="bg-white border border-[#E4E4E7] overflow-x-auto focus-klein"
+        role="region"
+        aria-label="Audit trail activity"
+        tabIndex={0}
+        data-testid="audit-trail-table-scroll"
+      >
+        <table className="w-full min-w-[1050px]">
           <thead>
             <tr className="border-b border-[#E4E4E7]">
               {["When", "User", "Action", "Type", "Reference", "Detail"].map((h, i) => (

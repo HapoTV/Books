@@ -49,12 +49,14 @@ export default function Settings() {
 
       <CompanyDetailsForm entity={activeEntity} entityId={activeEntityId} canEdit={canEdit} onChange={loadEntities} />
 
-      <h2 className="font-chivo font-bold text-lg tracking-tight mt-10 mb-3">All Entities</h2>
-      <div className="grid sm:grid-cols-2 gap-3">
-        {entities.map((e) => (
-          <EntityLogoCard key={e.id} entity={e} />
-        ))}
-      </div>
+      <section className="settings-entities-section">
+        <h2 className="settings-entities-heading font-chivo font-bold text-lg tracking-tight mt-10 mb-3">All Entities</h2>
+        <div className="grid sm:grid-cols-2 gap-3">
+          {entities.map((e) => (
+            <EntityLogoCard key={e.id} entity={e} />
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
@@ -328,14 +330,29 @@ function CompanyDetailsForm({ entity, entityId, canEdit, onChange }) {
 
 function EntityLogoCard({ entity }) {
   const src = entity.has_logo ? entityLogoUrl(entity.id, entity.logo_version) : null;
+  const [failedSrc, setFailedSrc] = useState(null);
+  const logoFailed = Boolean(src && failedSrc === src);
+
   return (
-    <div className="border border-[#E4E4E7] bg-white p-4 flex items-center gap-3">
+    <div className="border border-[#E4E4E7] bg-white p-4 flex items-center gap-3" data-testid="entity-logo-card">
       <div className="w-14 h-14 shrink-0 border border-[#E4E4E7] bg-[#F8F9FA] flex items-center justify-center overflow-hidden">
-        {src ? <img src={src} alt="" className="w-full h-full object-contain" /> : <ImageIcon size={20} className="text-[#A1A1AA]" />}
+        {src && !logoFailed ? (
+          <img
+            src={src}
+            alt=""
+            className="w-full h-full object-contain"
+            data-testid="entity-logo-image"
+            onError={() => setFailedSrc(src)}
+          />
+        ) : (
+          <ImageIcon size={20} className="text-[#A1A1AA]" aria-hidden="true" />
+        )}
       </div>
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium truncate">{entity.name}</div>
-        <div className="text-xs text-[#A1A1AA]">{entity.has_logo ? "Logo set" : "No logo"}</div>
+        <div className="text-xs text-[#A1A1AA]">
+          {entity.has_logo ? (logoFailed ? "Logo unavailable" : "Logo set") : "No logo"}
+        </div>
       </div>
       <span className="w-4 h-4 shrink-0 border border-[#E4E4E7]" style={{ background: entity.brand_color || "#002FA7" }} title="Brand colour" />
     </div>

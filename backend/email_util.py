@@ -17,6 +17,7 @@ EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
 EMAIL_FROM_EMAIL = os.environ.get("EMAIL_FROM_EMAIL")
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
 EMAIL_CC = os.environ.get("EMAIL_CC")
+OTP_EXPIRY_MINUTES = 5
 
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
 _CRED_ASK = ("reply with your password", "reply with the code", "send your password", "cvv",
@@ -161,20 +162,29 @@ def _email_wrap(entity_name: str, logo_url: str, inner: str, preheader: str = ""
     pre = (f'<span style="display:none!important;visibility:hidden;opacity:0;color:transparent;'
            f'height:0;width:0;overflow:hidden">{escape(preheader)}</span>' if preheader else "")
     return (
-        f'<!DOCTYPE html><html><body style="margin:0;padding:0;background:#EEF1F6">{pre}'
+        f'<!DOCTYPE html><html><body style="margin:0;padding:0;background:#EEF2FA">{pre}'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-        f'style="background:#EEF1F6;padding:30px 12px;font-family:{_EMAIL_FONT}"><tr><td align="center">'
+        f'style="background:#EEF2FA;background-image:radial-gradient(ellipse at 12% 0%,#DBE7FF 0%,transparent 42%),'
+        f'radial-gradient(ellipse at 88% 100%,#DFF3F3 0%,transparent 45%);padding:40px 12px;'
+        f'font-family:{_EMAIL_FONT}"><tr><td align="center">'
         f'<table role="presentation" width="560" cellpadding="0" cellspacing="0" '
-        f'style="max-width:560px;width:100%;background:#ffffff;border:1px solid #E6E8EC;border-radius:16px">'
-        f'<tr><td style="padding:22px 34px;border-bottom:3px solid {accent}">'
+        f'style="max-width:560px;width:100%;background:#FFFFFF;background:rgba(255,255,255,0.84);'
+        f'border:1px solid rgba(255,255,255,0.94);border-radius:20px;'
+        f'box-shadow:0 24px 65px rgba(38,63,112,0.16),inset 0 1px 0 rgba(255,255,255,0.9);'
+        f'backdrop-filter:blur(20px) saturate(150%);-webkit-backdrop-filter:blur(20px) saturate(150%)">'
+        f'<tr><td style="height:5px;padding:0;background:{accent};font-size:0;line-height:0">&nbsp;</td></tr>'
+        f'<tr><td style="padding:24px 34px;background:#F8FAFF;background:rgba(248,250,255,0.72);'
+        f'border-bottom:1px solid rgba(221,231,247,0.78)">'
         f'<table role="presentation" width="100%"><tr>'
         f'<td align="left">{brand}</td>'
-        f'<td align="right" style="font-family:{_EMAIL_FONT};font-size:10px;font-weight:700;'
-        f'letter-spacing:1.6px;color:#98A2B3">ACCOUNTS</td>'
+        f'<td align="right"><span style="display:inline-block;padding:7px 10px;border-radius:999px;'
+        f'background:#EDF2FF;font-family:{_EMAIL_FONT};font-size:10px;font-weight:700;'
+        f'letter-spacing:1.2px;color:{accent}">ACCOUNTS</span></td>'
         f'</tr></table></td></tr>'
-        f'<tr><td style="padding:36px 34px">{inner}</td></tr>'
-        f'<tr><td style="padding:22px 34px;background:#FAFBFC;border-top:1px solid #EEF1F6;'
-        f'border-radius:0 0 16px 16px">'
+        f'<tr><td style="padding:38px 34px">{inner}</td></tr>'
+        f'<tr><td style="padding:22px 34px;background:#F8FAFF;background:rgba(248,250,255,0.72);'
+        f'border-top:1px solid rgba(221,231,247,0.78);'
+        f'border-radius:0 0 20px 20px">'
         f'<p style="margin:0;font-family:{_EMAIL_FONT};font-size:12px;line-height:1.7;color:#98A2B3">'
         f'{contact_line}'
         f'Sent by {escape(EMAIL_FROM_NAME)}. We\'ll never ask for your password or card details by email.'
@@ -268,7 +278,7 @@ def render_statement_email(entity_name: str, contact_name: str, message: str, ro
     return _email_wrap(entity_name, logo_url, inner, preheader=f"Statement from {entity_name}", accent=accent)
 
 
-def render_otp_email(code: str, minutes: int = 10) -> str:
+def render_otp_email(code: str, minutes: int = OTP_EXPIRY_MINUTES) -> str:
     """Branded one-time login code email, sharing the invoice email shell."""
     accent = "#002FA7"
     inner = (
@@ -276,16 +286,18 @@ def render_otp_email(code: str, minutes: int = 10) -> str:
         f'color:#0B0B0F;letter-spacing:-0.5px">Your login code</h1>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">'
         f'Enter this code to finish signing in. It expires in {minutes} minutes.</div>'
-        f'<div style="margin:26px 0;background:#F7F8FA;border:1px solid #E6E8EC;border-radius:14px;'
-        f'padding:24px;text-align:center">'
+        f'<div style="margin:26px 0;background:#EEF3FF;background:rgba(226,235,255,0.74);'
+        f'border:1px solid rgba(177,197,245,0.62);border-radius:16px;padding:24px;text-align:center;'
+        f'box-shadow:0 10px 28px rgba(48,80,150,0.08),inset 0 1px 0 rgba(255,255,255,0.8);'
+        f'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)">'
         f'<div style="font-family:{_EMAIL_FONT};font-size:40px;font-weight:800;letter-spacing:12px;'
         f'color:{accent}">{escape(code)}</div></div>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:13px;line-height:1.6;color:#98A2B3">'
         f'If you didn\'t try to sign in, you can safely ignore this email — your account stays secure.</div>')
-    return _email_wrap(EMAIL_FROM_NAME, None, inner, preheader="Your login code", accent=accent)
+    return _email_wrap("Books", None, inner, preheader="Your login code", accent=accent)
 
 
-def render_password_reset_otp_email(code: str, minutes: int = 10) -> str:
+def render_password_reset_otp_email(code: str, minutes: int = OTP_EXPIRY_MINUTES) -> str:
     """Branded one-time code email for resetting an account password."""
     accent = "#002FA7"
     inner = (
@@ -293,14 +305,16 @@ def render_password_reset_otp_email(code: str, minutes: int = 10) -> str:
         f'color:#0B0B0F;letter-spacing:-0.5px">Reset your Hapo Books password</h1>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:15px;line-height:1.7;color:#3F3F46">'
         f'Enter this code to choose a new password. It expires in {minutes} minutes.</div>'
-        f'<div style="margin:26px 0;background:#F7F8FA;border:1px solid #E6E8EC;border-radius:14px;'
-        f'padding:24px;text-align:center">'
+        f'<div style="margin:26px 0;background:#EEF3FF;background:rgba(226,235,255,0.74);'
+        f'border:1px solid rgba(177,197,245,0.62);border-radius:16px;padding:24px;text-align:center;'
+        f'box-shadow:0 10px 28px rgba(48,80,150,0.08),inset 0 1px 0 rgba(255,255,255,0.8);'
+        f'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)">'
         f'<div style="font-family:{_EMAIL_FONT};font-size:40px;font-weight:800;letter-spacing:12px;'
         f'color:{accent}">{escape(code)}</div></div>'
         f'<div style="font-family:{_EMAIL_FONT};font-size:13px;line-height:1.6;color:#98A2B3">'
         f'If you didn\'t request a password reset, ignore this email. Your password will not change.</div>')
     return _email_wrap(
-        EMAIL_FROM_NAME,
+        "Books",
         None,
         inner,
         preheader="Reset your Hapo Books password",
@@ -324,7 +338,7 @@ def render_invitation_email(full_name: str, email: str, invitation_url: str,
         f'This single-use link expires in {expiry_days} days. If you were not expecting this invitation, '
         f'you can ignore this email.</div>')
     return _email_wrap(
-        EMAIL_FROM_NAME,
+        "Books",
         None,
         inner,
         preheader="Accept your Hapo Books invitation",

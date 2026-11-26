@@ -108,6 +108,80 @@ def test_login_always_requires_email_otp(monkeypatch, twofa_enabled):
     assert issued == [user["email"]]
 
 
+def test_resend_login_otp_replaces_expired_code_and_new_code_can_be_used(monkeypatch):
+    email = "member@example.com"
+    now = server.datetime.now(server.timezone.utc)
+    old_code = "111111"
+    users = FakeUsers({"_id": "user-1", "email": email, "password_hash": "hashed"})
+    otp_codes = FakeCollection([{
+        "email": email,
+        "code_hash": server.hashlib.sha256(old_code.encode()).hexdigest(),
+        "expires_at": (now - server.timedelta(minutes=1)).isoformat(),
+        "created_at": (now - server.timedelta(minutes=11)).isoformat(),
+        "attempts": 0,
+        "purpose": "login",
+        "resend_count": 0,
+    }])
+    sent = []
+
+    async def send_email(**kwargs):
+        sent.append(kwargs)
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users, otp_codes=otp_codes))
+    monkeypatch.setattr(server, "send_email", send_email)
+    monkeypatch.setattr(server.secrets, "randbelow", lambda _limit: 123456)
+
+    with pytest.raises(HTTPException) as expired:
+        asyncio.run(server.verify_2fa(
+            server.TwoFAVerifyInput(email=email, code=old_code),
+            Response(),
+        ))
+    assert expired.value.status_code == 400
+    assert "code_hash" not in otp_codes.documents[0]
+
+    result = asyncio.run(server.resend_login_otp(server.LoginOTPResendInput(email=email)))
+
+    assert result["ok"] is True
+    assert sent[0]["to"] == email
+    assert len(otp_codes.documents) == 1
+    assert otp_codes.documents[0]["code_hash"] == server.hashlib.sha256(b"123456").hexdigest()
+    assert otp_codes.documents[0]["code_hash"] != server.hashlib.sha256(old_code.encode()).hexdigest()
+    assert otp_codes.documents[0]["resend_count"] == 1
+    login_expiry = server.datetime.fromisoformat(otp_codes.documents[0]["expires_at"])
+    remaining = login_expiry - server.datetime.now(server.timezone.utc)
+    assert server.timedelta(minutes=4) < remaining <= server.timedelta(minutes=5)
+    assert "5 minutes" in sent[0]["html"]
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.resend_login_otp(server.LoginOTPResendInput(email=email)))
+    assert exc.value.status_code == 429
+    assert len(sent) == 1
+
+    monkeypatch.setattr(server, "create_access_token", lambda *_args, **_kwargs: "access")
+    monkeypatch.setattr(server, "create_refresh_token", lambda *_args, **_kwargs: "refresh")
+    monkeypatch.setattr(server, "set_auth_cookies", lambda *_args, **_kwargs: None)
+    result = asyncio.run(server.verify_2fa(
+        server.TwoFAVerifyInput(email=email, code="123456"),
+        Response(),
+    ))
+
+    assert result["email"] == email
+    assert otp_codes.documents == []
+
+
+def test_resend_login_otp_requires_a_pending_login_code(monkeypatch):
+    email = "member@example.com"
+    monkeypatch.setattr(server, "db", SimpleNamespace(
+        users=FakeUsers({"_id": "user-1", "email": email, "password_hash": "hashed"}),
+        otp_codes=FakeCollection(),
+    ))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.resend_login_otp(server.LoginOTPResendInput(email=email)))
+
+    assert exc.value.status_code == 400
+
+
 def test_login_locks_account_after_five_failed_passwords(monkeypatch):
     user = {
         "_id": "user-1",
@@ -303,7 +377,6 @@ def test_forgot_password_request_does_not_disclose_unknown_accounts(monkeypatch)
 
     monkeypatch.setattr(server, "db", SimpleNamespace(users=users, otp_codes=otp_codes))
     monkeypatch.setattr(server, "send_email", send_email)
-
     known = asyncio.run(server.request_password_reset(
         server.PasswordResetRequestInput(email="known@example.com")
     ))
@@ -318,6 +391,10 @@ def test_forgot_password_request_does_not_disclose_unknown_accounts(monkeypatch)
     assert sent[0]["subject"] == "Reset your Hapo Books password"
     assert otp_codes.documents[0]["purpose"] == "password_reset"
     assert otp_codes.documents[0]["attempts"] == 0
+    reset_expiry = server.datetime.fromisoformat(otp_codes.documents[0]["expires_at"])
+    reset_created = server.datetime.fromisoformat(otp_codes.documents[0]["created_at"])
+    assert reset_expiry - reset_created == server.timedelta(minutes=5)
+    assert "5 minutes" in sent[0]["html"]
 
 
 def test_password_reset_changes_password_consumes_code_and_revokes_sessions(monkeypatch):
@@ -390,25 +467,49 @@ def test_password_reset_rejects_login_codes(monkeypatch):
     assert otp_codes.documents[0]["purpose"] == "login"
 
 
+def test_expired_invitation_is_rejected_and_invalidated(monkeypatch):
+    token = "expired-invitation-token"
+    user = {
+        "_id": ObjectId(),
+        "email": "invitee@example.com",
+        "invitation_status": "pending",
+        "invitation_token_hash": server.hashlib.sha256(token.encode()).hexdigest(),
+        "invitation_expires_at": (
+            server.datetime.now(server.timezone.utc) - server.timedelta(seconds=1)
+        ).isoformat(),
+    }
+    users = FakeCollection([user])
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server._pending_invitation(token))
+
+    assert exc.value.status_code == 410
+    assert user["invitation_status"] == "expired"
+    assert "invitation_token_hash" not in user
+    assert "invitation_expires_at" not in user
+
+
 @pytest.mark.parametrize(
-    ("public_base", "origin", "expected_base", "local_http_allowed", "resending"),
+    ("public_base", "origin", "expected_base", "local_http_allowed", "existing_invitation_status"),
     [
-        ("https://books.example.com", "http://localhost:3000", "https://books.example.com", False, False),
-        ("", "http://localhost:3000", "http://localhost:3000", True, False),
-        ("", "http://localhost:3000", "http://localhost:3000", True, True),
+        ("https://books.example.com", "http://localhost:3000", "https://books.example.com", False, None),
+        ("", "http://localhost:3000", "http://localhost:3000", True, None),
+        ("", "http://localhost:3000", "http://localhost:3000", True, "pending"),
+        ("", "http://localhost:3000", "http://localhost:3000", True, "expired"),
     ],
 )
 def test_super_admin_invite_sends_email_and_saves_selected_roles(
-    monkeypatch, public_base, origin, expected_base, local_http_allowed, resending,
+    monkeypatch, public_base, origin, expected_base, local_http_allowed, existing_invitation_status,
 ):
-    existing_id = ObjectId() if resending else None
+    existing_id = ObjectId() if existing_invitation_status else None
     existing_user = {
         "_id": existing_id,
         "email": "newuser@example.com",
-        "invitation_status": "pending",
+        "invitation_status": existing_invitation_status,
         "invitation_token_hash": "old-token-hash",
         "invitation_expires_at": "old-expiry",
-    } if resending else None
+    } if existing_invitation_status else None
     users = FakeCollection([existing_user] if existing_user else [])
     roles = FakeCollection()
     sent = []
@@ -441,10 +542,13 @@ def test_super_admin_invite_sends_email_and_saves_selected_roles(
     assert result["full_name"] == "newuser"
     assert result["invitation_status"] == "pending"
     assert users.documents[0]["invitation_status"] == "pending"
-    if resending:
+    if existing_invitation_status:
         assert result["id"] == str(existing_id)
         assert users.documents[0]["invitation_token_hash"] != "old-token-hash"
         assert "invitation_expires_at" in users.documents[0]
+    expires_at = server.datetime.fromisoformat(users.documents[0]["invitation_expires_at"])
+    invited_at = server.datetime.fromisoformat(users.documents[0]["invited_at"])
+    assert expires_at - invited_at == server.timedelta(days=server.INVITATION_EXPIRY_DAYS)
     assert roles.documents == [{
         "user_id": result["id"],
         "entity_id": "entity-1",
@@ -454,6 +558,36 @@ def test_super_admin_invite_sends_email_and_saves_selected_roles(
     assert "Accept invitation" in sent[0]["html"]
     assert f'href="{expected_base}/#invite=' in sent[0]["html"]
     assert sent[0]["allow_local_http_links"] is local_http_allowed
+
+
+def test_team_users_marks_elapsed_invitation_expired(monkeypatch):
+    expired_at = (
+        server.datetime.now(server.timezone.utc) - server.timedelta(seconds=1)
+    ).isoformat()
+    user = {
+        "_id": ObjectId(),
+        "email": "invitee@example.com",
+        "invitation_status": "pending",
+        "invitation_token_hash": "expired-token-hash",
+        "invitation_expires_at": expired_at,
+    }
+
+    class TeamCollection(FakeCollection):
+        def find(self, _query, _projection=None):
+            return FakeCursor(self.documents)
+
+    users = TeamCollection([user])
+    monkeypatch.setattr(server, "db", SimpleNamespace(
+        users=users,
+        user_entity_roles=TeamCollection(),
+    ))
+
+    result = asyncio.run(server.team_users(user={"id": "admin-1", "is_super_admin": True}))
+
+    assert result[0]["invitation_status"] == "expired"
+    assert user["invitation_status"] == "expired"
+    assert "invitation_token_hash" not in user
+    assert "invitation_expires_at" not in user
 
 
 def test_invitation_links_only_use_local_http_origins_without_public_base(monkeypatch):

@@ -49,6 +49,8 @@ describe("EntitySwitcher company logos", () => {
     act(() => switcherButton.click());
     expect(switcherButton.getAttribute("aria-expanded")).toBe("true");
 
+    expect(container.querySelector('[data-testid="entity-switcher-dropdown"]').className)
+      .toContain("entity-switcher-dropdown");
     const activeLogo = container.querySelector('[data-testid="entity-switcher-button"] img');
     expect(activeLogo.parentElement.style.width).toBe("68px");
     expect(activeLogo.parentElement.style.height).toBe("34px");

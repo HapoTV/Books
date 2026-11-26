@@ -241,6 +241,27 @@ describe("Team access", () => {
     expect(toast.success).toHaveBeenCalledWith("Invitation resent");
   });
 
+  it("shows expired invitations and lets a Super Admin resend them", async () => {
+    serverUsers[0].invitation_status = "expired";
+    await act(async () => {
+      root.render(<Team />);
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Invitation expired");
+    await act(async () => {
+      container.querySelector('[data-testid="resend-invite-member-1"]').click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(client.post).toHaveBeenCalledWith("/team/invite", {
+      email: "member@example.com",
+      full_name: "Team Member",
+      roles: [{ entity_id: "entity-1", role: "viewer" }],
+    });
+    expect(toast.success).toHaveBeenCalledWith("Invitation resent");
+  });
+
   it("confirms member deletion and removes the row after success", async () => {
     await act(async () => {
       root.render(<Team />);

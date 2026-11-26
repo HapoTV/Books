@@ -8,16 +8,35 @@ export default function Banking() {
   const { activeEntityId, activeEntity } = useAuth();
   const [accounts, setAccounts] = useState([]);
   const [glAccounts, setGlAccounts] = useState([]);
+  const [accountsLoading, setAccountsLoading] = useState(true);
+  const [accountsError, setAccountsError] = useState("");
   const [selected, setSelected] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const canEdit = activeEntity && ["owner", "admin", "accountant", "bookkeeper"].includes(activeEntity.role);
 
   const load = useCallback(() => {
-    if (!activeEntityId) return;
-    client.get(`/entities/${activeEntityId}/bank-accounts`).then((r) => setAccounts(r.data));
+    if (!activeEntityId) {
+      setAccounts([]);
+      setGlAccounts([]);
+      setAccountsError("");
+      setAccountsLoading(false);
+      return;
+    }
+
+    setAccountsLoading(true);
+    setAccountsError("");
+    client.get(`/entities/${activeEntityId}/bank-accounts`)
+      .then((r) => setAccounts(r.data))
+      .catch((e) => {
+        const message = formatApiErrorDetail(e.response?.data?.detail);
+        setAccountsError(message);
+        toast.error(message);
+      })
+      .finally(() => setAccountsLoading(false));
     client.get(`/entities/${activeEntityId}/accounts`, { params: { include_inactive: false } })
-      .then((r) => setGlAccounts(r.data.filter((a) => a.account_subtype === "bank" || a.account_subtype === "cash")));
+      .then((r) => setGlAccounts(r.data.filter((a) => a.account_subtype === "bank" || a.account_subtype === "cash")))
+      .catch((e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)));
   }, [activeEntityId]);
   useEffect(() => { load(); }, [load]);
 
@@ -29,7 +48,9 @@ export default function Banking() {
         <div>
           <div className="text-xs uppercase tracking-widest text-[#A1A1AA] font-semibold">Banking</div>
           <h1 className="font-chivo font-black text-4xl tracking-tighter mt-1">Bank Accounts</h1>
-          <p className="text-[#52525B] text-sm mt-1">{accounts.length} accounts · {activeEntity?.name}</p>
+          <p className="text-[#52525B] text-sm mt-1">
+            {accountsLoading && accounts.length === 0 ? "Loading accounts…" : `${accounts.length} accounts`} · {activeEntity?.name}
+          </p>
         </div>
         {canEdit && (
           <div className="flex items-center gap-2">
@@ -43,7 +64,16 @@ export default function Banking() {
         )}
       </div>
 
-      {accounts.length === 0 ? (
+      {accountsLoading && accounts.length === 0 ? (
+        <div className="bg-white border border-[#E4E4E7] p-10 text-center text-sm text-[#52525B]" role="status" data-testid="bank-accounts-loading">
+          Loading bank accounts…
+        </div>
+      ) : accountsError && accounts.length === 0 ? (
+        <div className="bg-white border border-[#E4E4E7] p-6 text-center text-sm text-[#E11D48]" role="alert" data-testid="bank-accounts-error">
+          Could not load bank accounts: {accountsError}
+          <button onClick={load} className="ml-2 font-semibold text-[#002FA7] hover:underline">Try again</button>
+        </div>
+      ) : accounts.length === 0 ? (
         <div className="bg-white border border-[#E4E4E7] p-10 text-center text-sm text-[#A1A1AA]">No bank accounts yet. Add one linked to a GL cash/bank account.</div>
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">

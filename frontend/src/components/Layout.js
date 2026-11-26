@@ -32,6 +32,10 @@ import {
   UploadSimple,
   Trash,
   CaretDown,
+  CaretDoubleLeft,
+  CaretDoubleRight,
+  List,
+  X,
 } from "@phosphor-icons/react";
 
 const NAV_SECTIONS = [
@@ -106,11 +110,66 @@ export function Layout({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsedSections, setCollapsedSections] = React.useState(getCollapsedSections);
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(
+    () => localStorage.getItem("hapo_sidebar_collapsed") === "true"
+  );
+  const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false);
+  const sidebarRef = React.useRef(null);
+  const mobileMenuToggleRef = React.useRef(null);
+
+  React.useEffect(() => {
+    setMobileSidebarOpen(false);
+  }, [location.pathname]);
+
+  React.useEffect(() => {
+    if (!mobileSidebarOpen) {
+      if (sidebarRef.current?.contains(document.activeElement)) {
+        mobileMenuToggleRef.current?.focus();
+      }
+      return undefined;
+    }
+
+    const focusableElements = () => Array.from(
+      sidebarRef.current?.querySelectorAll('a[href], button:not([disabled])') || []
+    );
+    const firstFocusable = focusableElements()[0];
+    firstFocusable?.focus();
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setMobileSidebarOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const elements = focusableElements();
+      if (elements.length === 0) return;
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !sidebarRef.current?.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !sidebarRef.current?.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileSidebarOpen]);
 
   const toggleSection = (label) => {
     const collapsed = !collapsedSections[label];
     localStorage.setItem(sectionStorageKey(label), String(collapsed));
     setCollapsedSections((current) => ({ ...current, [label]: collapsed }));
+  };
+  const toggleSidebar = () => {
+    setSidebarCollapsed((current) => {
+      const collapsed = !current;
+      localStorage.setItem("hapo_sidebar_collapsed", String(collapsed));
+      return collapsed;
+    });
   };
   const companySections = activeEntity?.entity_type === "holding"
     ? [...NAV_SECTIONS, GROUP_SECTION]
@@ -129,33 +188,168 @@ export function Layout({ children }) {
     .toUpperCase();
 
   return (
-    <div className="min-h-screen bg-[#F4F4F5]">
-      {/* Top nav */}
-      <header className="sticky top-0 z-40 bg-white border-b border-[#E4E4E7]">
-        <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-3 px-4 py-3 md:flex md:h-16 md:px-6 md:py-0 md:gap-4 lg:gap-6">
-          <Link to="/dashboard" className="flex items-center gap-2 shrink-0" data-testid="brand-logo">
-            <img src="/logos/Hapo2.svg" alt="" className="w-20 h-10 shrink-0 object-contain" />
-            <span className="font-chivo font-black text-lg tracking-tighter">Books</span>
-          </Link>
+    <div className="app-shell">
+      {mobileSidebarOpen && (
+        <button
+          type="button"
+          className="app-sidebar-backdrop"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-label="Close navigation"
+          data-testid="mobile-sidebar-backdrop"
+        />
+      )}
 
-          <div className="col-span-2 row-start-2 w-full md:row-auto md:flex md:flex-1 md:justify-center">
+      <aside
+        ref={sidebarRef}
+        id="primary-navigation"
+        className={`app-sidebar${sidebarCollapsed ? " is-collapsed" : ""}${mobileSidebarOpen ? " is-open" : ""}`}
+        role={mobileSidebarOpen ? "dialog" : undefined}
+        aria-modal={mobileSidebarOpen ? "true" : undefined}
+        aria-label={mobileSidebarOpen ? "Application navigation" : undefined}
+        data-testid="app-sidebar"
+      >
+        <div className="app-sidebar__brand">
+          <Link to="/dashboard" onClick={() => setMobileSidebarOpen(false)} className="app-sidebar__brand-link" data-testid="brand-logo">
+            <img src="/logos/Hapo2.svg" alt="" className="w-20 h-10 shrink-0 object-contain" />
+            <span className="app-sidebar__brand-name font-chivo font-black">Books</span>
+          </Link>
+          <button
+            type="button"
+            className="app-sidebar__collapse"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            data-testid="sidebar-collapse-toggle"
+          >
+            {sidebarCollapsed
+              ? <CaretDoubleRight size={18} weight="bold" />
+              : <CaretDoubleLeft size={18} weight="bold" />}
+          </button>
+          <button
+            type="button"
+            className="app-sidebar__mobile-close"
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-label="Close navigation"
+            data-testid="mobile-sidebar-close"
+          >
+            <X size={20} weight="bold" />
+          </button>
+        </div>
+
+        <nav className="app-sidebar__nav" aria-label="Main navigation">
+          {navSections.map((section, si) => {
+            const isCollapsed = Boolean(collapsedSections[section.label]);
+            const sectionId = `nav-section-${section.label?.toLowerCase() || "dashboard"}`;
+            return (
+              <div key={section.label || "dashboard"} className={`app-nav-section${si > 0 ? " has-spacing" : ""}`}>
+                {section.label && (
+                  <button
+                    type="button"
+                    data-testid={`nav-section-${section.label.toLowerCase()}`}
+                    aria-label={`Toggle ${section.label} navigation`}
+                    aria-expanded={!isCollapsed}
+                    aria-controls={`${sectionId}-items`}
+                    onClick={() => toggleSection(section.label)}
+                    className={`app-nav-section__toggle${section.accent ? " is-accent" : ""}`}
+                  >
+                    <span>{section.label}</span>
+                    <CaretDown
+                      size={14}
+                      weight="bold"
+                      className={`app-nav-section__caret${isCollapsed ? " is-collapsed" : ""}`}
+                    />
+                  </button>
+                )}
+                <div
+                  id={`${sectionId}-items`}
+                  className="app-nav-section__items"
+                  hidden={isCollapsed && !sidebarCollapsed}
+                >
+                  {section.items.map((n) => {
+                    const active = location.pathname === n.to || location.pathname.startsWith(n.to + "/");
+                    const Icon = n.icon;
+                    return (
+                      <Link
+                        key={n.to}
+                        to={n.to}
+                        onClick={() => setMobileSidebarOpen(false)}
+                        aria-label={n.label}
+                        title={sidebarCollapsed ? n.label : undefined}
+                        data-testid={`nav-${n.label.toLowerCase().replace(/ & /g, "-").replace(/ /g, "-")}`}
+                        className={`app-nav-link${active ? " is-active" : ""}${section.accent ? " is-accent" : ""}`}
+                      >
+                        <Icon size={19} weight={section.accent || active ? "fill" : "regular"} />
+                        <span className="app-nav-link__label">{n.label}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="app-sidebar__footer">
+          {activeEntity && (
+            <Link
+              to="/settings"
+              onClick={() => setMobileSidebarOpen(false)}
+              title={sidebarCollapsed ? activeEntity.name : undefined}
+              className="app-entity-card"
+              data-testid="active-entity-card"
+            >
+              <div className="app-entity-card__mark">
+                <EntityMark entity={activeEntity} size={sidebarCollapsed ? 38 : 56} compact />
+              </div>
+              <div className="app-entity-card__details">
+                <div className="app-entity-card__eyebrow">Active Entity</div>
+                <div className="app-entity-card__name font-chivo text-xs break-words">{activeEntity.name}</div>
+                <div className="app-entity-card__meta">
+                  {activeEntity.base_currency} · {activeEntity.entity_type === "holding" ? "Holding" : "Subsidiary"}
+                </div>
+              </div>
+            </Link>
+          )}
+          <div className="app-sidebar__profile" title={user?.email || undefined}>
+            <div className="app-avatar" aria-hidden="true">{initials}</div>
+            <div className="app-sidebar__profile-details">
+              <div className="app-sidebar__profile-name">{user?.full_name || "User"}</div>
+              <div className="app-sidebar__profile-email">{user?.email}</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div className="app-workspace">
+        <header className="app-topbar">
+          <button
+            ref={mobileMenuToggleRef}
+            type="button"
+            className="app-mobile-menu"
+            onClick={() => setMobileSidebarOpen(true)}
+            aria-label="Open navigation"
+            aria-expanded={mobileSidebarOpen}
+            aria-controls="primary-navigation"
+            data-testid="mobile-sidebar-toggle"
+          >
+            <List size={21} weight="bold" />
+          </button>
+          <div className="app-topbar__entity">
             <EntitySwitcher />
           </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="text-right hidden lg:block">
-              <div className="text-sm font-semibold leading-tight">{user?.full_name || "User"}</div>
-              <div className="text-xs text-[#A1A1AA] leading-tight">{user?.email}</div>
+          <div className="app-topbar__account">
+            <div className="app-topbar__user">
+              <div className="app-topbar__user-name">{user?.full_name || "User"}</div>
+              <div className="app-topbar__user-email">{user?.email}</div>
             </div>
-            <div className="w-9 h-9 bg-[#09090B] text-white flex items-center justify-center text-xs font-bold">
-              {initials}
-            </div>
+            <div className="app-avatar app-avatar--top" aria-hidden="true">{initials}</div>
             <button
               onClick={async () => {
                 await logout();
                 navigate("/login");
               }}
-              className="p-2 hover:bg-[#F4F4F5] transition-colors duration-150 border border-transparent hover:border-[#E4E4E7]"
+              className="app-sign-out"
               data-testid="logout-button"
               title="Sign out"
               aria-label="Sign out"
@@ -163,83 +357,10 @@ export function Layout({ children }) {
               <SignOut size={18} weight="bold" />
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <div className="flex">
-        {/* Sidebar */}
-        <aside className="w-56 shrink-0 min-h-[calc(100vh-4rem)] bg-white border-r border-[#E4E4E7] py-6 hidden md:block overflow-y-auto">
-          <nav className="flex flex-col gap-0.5 px-3">
-            {navSections.map((section, si) => {
-              const isCollapsed = Boolean(collapsedSections[section.label]);
-              const sectionId = `nav-section-${section.label?.toLowerCase() || "dashboard"}`;
-              return (
-                <div key={section.label || "dashboard"} className={si > 0 ? "mt-4" : ""}>
-                  {section.label && (
-                    <button
-                      type="button"
-                      data-testid={`nav-section-${section.label.toLowerCase()}`}
-                      aria-expanded={!isCollapsed}
-                      aria-controls={`${sectionId}-items`}
-                      onClick={() => toggleSection(section.label)}
-                      className={`w-full flex items-center justify-between gap-2 px-3 pb-1 text-left text-[10px] uppercase tracking-widest font-semibold hover:text-[#52525B] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#002FA7] ${
-                        section.accent ? "text-[#002FA7]" : "text-[#A1A1AA]"
-                      }`}
-                    >
-                      {section.label}
-                      <CaretDown
-                        size={14}
-                        weight="bold"
-                        className={`shrink-0 transition-transform duration-150 ${isCollapsed ? "-rotate-90" : ""}`}
-                      />
-                    </button>
-                  )}
-                  <div id={`${sectionId}-items`} hidden={isCollapsed}>
-                    {section.items.map((n) => {
-                      const active = location.pathname === n.to || location.pathname.startsWith(n.to + "/");
-                      const Icon = n.icon;
-                      const linkStyle = section.accent
-                        ? active
-                          ? "bg-[#EEF2FF] border-[#002FA7] text-[#002FA7]"
-                          : "border-transparent text-[#002FA7] hover:bg-[#F8F9FA]"
-                        : active
-                          ? "bg-[#F4F4F5] border-[#002FA7] text-[#002FA7]"
-                          : "border-transparent text-[#52525B] hover:bg-[#F8F9FA]";
-                      return (
-                        <Link
-                          key={n.to}
-                          to={n.to}
-                          data-testid={`nav-${n.label.toLowerCase().replace(/ & /g, "-").replace(/ /g, "-")}`}
-                          className={`flex items-center gap-3 px-3 py-2 text-sm font-medium transition-colors duration-150 border-l-2 ${linkStyle}`}
-                        >
-                          <Icon size={17} weight={section.accent || active ? "fill" : "regular"} />
-                          {n.label}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </nav>
-          {activeEntity && (
-            <Link to="/settings" className="mt-8 mx-3 p-3 border border-[#E4E4E7] bg-[#F8F9FA] hover:border-[#002FA7] transition-colors duration-150 flex items-center gap-3" data-testid="active-entity-card">
-              <div className="w-14 h-14 shrink-0 flex items-center justify-center overflow-hidden">
-                <EntityMark entity={activeEntity} size={56} compact />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[10px] uppercase tracking-wider text-[#A1A1AA] font-semibold">Active Entity</div>
-                <div className="text-xs font-chivo font-bold leading-tight break-words">{activeEntity.name}</div>
-                <div className="text-xs text-[#52525B]">
-                  {activeEntity.base_currency} · {activeEntity.entity_type === "holding" ? "Holding" : "Subsidiary"}
-                </div>
-              </div>
-            </Link>
-          )}
-        </aside>
-
-        <main className="flex-1 min-w-0">
-          <div className="h-1" style={{ background: "var(--brand)" }} data-testid="brand-accent-bar" />
+        <main className="app-main">
+          <div className="app-brand-accent" style={{ background: "var(--brand)" }} data-testid="brand-accent-bar" />
           {children}
         </main>
       </div>

@@ -4,10 +4,13 @@ import Login from "./Login";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+const mockLogin = jest.fn();
+const mockVerify2fa = jest.fn();
+
 jest.mock("../context/AuthContext", () => ({
   useAuth: () => ({
-    login: jest.fn(),
-    verify2fa: jest.fn(),
+    login: (...args) => mockLogin(...args),
+    verify2fa: (...args) => mockVerify2fa(...args),
   }),
 }));
 
@@ -25,12 +28,24 @@ jest.mock("react-router-dom", () => ({
 
 import client from "../api";
 
+function expectAssociatedLabels(root) {
+  const labels = Array.from(root.querySelectorAll("label"));
+  expect(labels.length).toBeGreaterThan(0);
+  labels.forEach((label) => {
+    expect(label.htmlFor).not.toBe("");
+    expect(label.control).not.toBeNull();
+    expect(label.control.id).toBe(label.htmlFor);
+  });
+}
+
 describe("sign-in page", () => {
   let container;
   let root;
 
   beforeEach(() => {
     window.history.replaceState(null, "", "/login");
+    mockLogin.mockReset();
+    mockVerify2fa.mockReset();
     client.post.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -53,6 +68,17 @@ describe("sign-in page", () => {
     expect(container.textContent).not.toContain("Register");
   });
 
+  it("uses the standalone Books brand mark on the visual panel", () => {
+    act(() => {
+      root.render(<Login />);
+    });
+
+    const brand = container.querySelector('[data-testid="landing-brand-side"]');
+    expect(brand.textContent.trim()).toBe("Books");
+    expect(brand.querySelector("img").getAttribute("src")).toBe("/hapo-logo.webp");
+    expect(brand.querySelector(".auth-brand-mark")).toBeNull();
+  });
+
   it("uses a clear login card with consistent field and action sizing", () => {
     act(() => {
       root.render(<Login />);
@@ -63,6 +89,74 @@ describe("sign-in page", () => {
     expect(loginCard.className).toContain("border");
     expect(container.querySelector('[data-testid="email-input"]').className).toContain("h-12 px-4");
     expect(container.querySelector('[data-testid="auth-submit-button"]').className).toContain("h-12");
+    expectAssociatedLabels(container);
+  });
+
+  it("allows users to show and hide their password", () => {
+    act(() => {
+      root.render(<Login />);
+    });
+
+    const password = container.querySelector('[data-testid="password-input"]');
+    const toggle = container.querySelector('[data-testid="password-input-visibility-toggle"]');
+
+    expect(password.type).toBe("password");
+    act(() => toggle.click());
+    expect(password.type).toBe("text");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide password");
+
+    act(() => toggle.click());
+    expect(password.type).toBe("password");
+    expect(toggle.getAttribute("aria-label")).toBe("Show password");
+  });
+
+  it("resends a fresh login code and clears the previous code", async () => {
+    mockLogin.mockResolvedValueOnce({ twofa_required: true, email: "member@example.com" });
+    client.post.mockResolvedValueOnce({
+      data: { message: "A new sign-in code was sent. It expires in 5 minutes." },
+    });
+
+    await act(async () => {
+      root.render(<Login />);
+    });
+
+    const setInput = (input, value) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(input),
+        "value"
+      ).set;
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    act(() => {
+      setInput(container.querySelector('[data-testid="email-input"]'), "member@example.com");
+      setInput(container.querySelector('[data-testid="password-input"]'), "Strong-pass1");
+    });
+
+    await act(async () => {
+      container.querySelector('[data-testid="auth-submit-button"]').click();
+      await Promise.resolve();
+    });
+
+    const code = container.querySelector('[data-testid="otp-input"]');
+    expectAssociatedLabels(container);
+    act(() => setInput(code, "111111"));
+
+    await act(async () => {
+      container.querySelector('[data-testid="otp-resend-button"]').click();
+      await Promise.resolve();
+    });
+
+    expect(client.post).toHaveBeenCalledWith("/auth/2fa/resend", { email: "member@example.com" });
+    expect(code.value).toBe("");
+    expect(document.activeElement).toBe(code);
+    expect(container.textContent).toContain("It expires in 5 minutes.");
+    expect(container.querySelector('[data-testid="auth-notice"]').textContent)
+      .toContain("A new sign-in code was sent");
+    expect(container.querySelector('[data-testid="otp-resend-button"]').disabled).toBe(true);
+    expect(container.querySelector('[data-testid="otp-resend-button"]').textContent)
+      .toContain("Resend code in 60s");
   });
 
   it("resets a password only after submitting the emailed verification code", async () => {
@@ -97,6 +191,7 @@ describe("sign-in page", () => {
       email: "member@example.com",
     });
     expect(container.querySelector('[data-testid="password-reset-form"]')).not.toBeNull();
+    expectAssociatedLabels(container);
     expect(container.querySelector('[data-testid="password-reset-code"]').className).toContain("h-12");
     expect(container.querySelector('[data-testid="password-reset-submit"]').className).toContain("h-12");
 
@@ -155,6 +250,7 @@ describe("sign-in page", () => {
       token: "single-use-token-value-1234567890",
     });
     expect(container.querySelector('[data-testid="confirm-password-input"]')).not.toBeNull();
+    expectAssociatedLabels(container);
 
     const setInput = (input, value) => {
       const setter = Object.getOwnPropertyDescriptor(
