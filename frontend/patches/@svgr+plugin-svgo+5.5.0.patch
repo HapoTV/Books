@@ -1,0 +1,13 @@
+diff --git a/node_modules/@svgr/plugin-svgo/package.json b/node_modules/@svgr/plugin-svgo/package.json
+index 978c89f..2f13564 100644
+--- a/node_modules/@svgr/plugin-svgo/package.json
++++ b/node_modules/@svgr/plugin-svgo/package.json
+@@ -28,7 +28,7 @@
+   "dependencies": {
+     "cosmiconfig": "^7.0.0",
+     "deepmerge": "^4.2.2",
+-    "svgo": "^1.2.2"
++    "svgo": "^2.8.4"
+   },
+   "gitHead": "b5920550bd966f876cb65c5e23af180461e5aa23"
+ }

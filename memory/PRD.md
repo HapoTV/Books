@@ -5,11 +5,11 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 
 ## Architecture
 - **Frontend**: React 19 + Tailwind, Chivo/IBM Plex Sans, Phosphor icons, Recharts. Swiss/high-contrast (Klein blue #002FA7). Per-entity brand accent via `--brand` CSS var.
-- **Backend**: FastAPI, REST under `/api`. `server.py` (routes, ~2400 lines — monolithic, split later), `auth.py` (JWT), `seed_data.py`, `storage.py` (Emergent object storage).
+- **Backend**: FastAPI, REST under `/api`. `server.py` (routes), `auth.py` (JWT), `seed_data.py`, `storage.py` (private Supabase Storage), and `ai_service.py` (backend OpenAI calls).
 - **Database**: Supabase PostgreSQL via SQLAlchemy async/asyncpg. The initial compatibility schema uses one JSONB-backed PostgreSQL table per former MongoDB collection; normalization and foreign-key constraints remain follow-up work.
 - **Auth**: JWT email/password (bcrypt), token in localStorage `hapo_token` + cookies. RBAC per entity: owner/admin/accountant/bookkeeper/viewer.
 - **Currency**: ZAR for all entities.
-- **Scheduling**: Platform cron via `.emergent/crons.yml`; cron endpoints secured by `WEBHOOK_CRON_SECRET` (backend/.env).
+- **Scheduling**: Hapo-controlled scheduler in `backend/scheduler.py`, using the existing PostgreSQL `cron_runs` collection, a database lease, and Africa/Johannesburg schedules. It is disabled unless `HAPO_SCHEDULER_ENABLED=true`; legacy Emergent crons remain for cutover until the backend scheduler is deployed and verified.
 
 ## User Personas
 - **Owner/Admin** (dumile@hapogroup.co.za): full access to all 7 entities.
@@ -36,12 +36,14 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 ### Stage 5 batch ✅ (tested 2026-06, iteration_6, 100%)
 - **Supplier Bill PDF**: `GET /api/entities/{id}/bills/{id}/pdf` — branded, reuses invoice layout (`_invoice_pdf(..., kind="bill")`). PDF button on Bills rows.
 - **Bank Feed Rules**: `bank_rules` collection; GET/POST/DELETE `/api/entities/{id}/bank-rules`. `_rule_suggestion` attaches `suggested_account_id` on bank txn list; Reconcile → Categorise pre-selects + shows "Rule suggests…" hint. "Feed Rules" modal on Banking page.
-- **Recurring Invoices**: `recurring_invoices` collection; GET/POST/PUT/DELETE + `/run-now`; cron `POST /api/cron/recurring-invoices` (Bearer WEBHOOK_CRON_SECRET, backgrounds `_run_due_recurring`, monthly catch-up). Auto-generates & posts "sent" invoices. Page `/recurring-invoices` (Sales → Recurring).
+- **Recurring Invoices**: `recurring_invoices` collection; GET/POST/PUT/DELETE + `/run-now`; scheduled daily at 08:00 SAST by the backend scheduler. The protected `/api/cron/recurring-invoices` endpoint remains for compatibility. Auto-generates & posts "sent" invoices. Page `/recurring-invoices` (Sales → Recurring).
 - **VAT Summary**: `GET /api/entities/{id}/reports/vat-summary?month=YYYY-MM` (+ /export) — Output VAT (2100) vs Input VAT (1400), net, sales/purchases ex-VAT. Page `/vat-report` (Reports → VAT Summary), monthly picker.
 - **Landing logo**: hapo logo (`frontend/public/hapo-logo.webp`) on Login page.
 
-### `.emergent/crons.yml`
-- `recurring-invoices`, `recurring-bills`, `asset-depreciation` — each daily `0 6 * * *`.
+### Scheduled jobs and cutover
+- The backend runs recurring invoices, recurring bills, and depreciation daily at 08:00 SAST; payment reminders at 09:00 SAST; and customer statements at 08:00 SAST on the first of each month.
+- Super Admin endpoints expose job status, run history, failures, and explicit retries. Retrying requires confirming prior side effects; email jobs additionally require confirming possible duplicate delivery.
+- `.emergent/crons.yml` is retained as a legacy trigger during deployment verification. Enable `HAPO_SCHEDULER_ENABLED=true` and verify the backend run history before disabling those legacy triggers.
 
 ### Stage 6 batch ✅ (tested 2026-06, iteration_7, 100%)
 - **Quotes**: `quotes` collection; CRUD + `/send` `/accept` `/decline` `/convert` `/pdf`. Lifecycle draft→sent→accepted/declined→invoiced. Convert creates a DRAFT invoice (no posting until approved). Branded PDF via `_invoice_pdf(kind="quote")`. Pages `/quotes`, `/quotes/new`, `/quotes/:id` (Sales→Quotes).
@@ -79,12 +81,11 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 ### Remaining (this session's requested batch)
 - **P0 Purchase Orders**: PO for suppliers + Sales Orders for clients, convertible to bill/invoice.
 - **P0 Project Tracking & Invoicing**: projects + time entries + linked costs, budget-vs-actual per project, invoice from unbilled time/costs.
-- **P0 AI PDF Import**: import invoices from PDF with Gemini 3 Flash reader extracting fields (staged as drafts for approval).
-- **P0 Prior-Year Financials Import**: opening balances per company.
+- Opening-balance import and AI-assisted bill, receipt, bank-statement, categorisation, and opening-balance workflows are implemented; validate their results against source records before relying on them.
 
 ### Stage 12 batch ✅ (2026-06) — Email delivery, reminders, import-as-draft, manual entry
 - **Email Quotes & Invoices (historical setup)**: At this stage, email used the Emergent-managed Resend integration. Routes `POST /entities/{id}/invoices/{id}/email`, `/quotes/{id}/email`, `/invoices/{id}/reminder` support an editable message in a branded template, with the recipient defaulting to the contact email. The current implementation sends through the Hapo Books Resend account only; the Emergent email fallback was removed in November 2026. See `backend/email_util.py`.
-- **Payment Reminders**: manual bell button on sent/partial invoices + scheduled `POST /api/cron/payment-reminders` (daily 07:00 in crons.yml) emailing overdue invoices' contacts.
+- **Payment Reminders**: manual bell button on sent/partial invoices + backend schedule at 09:00 SAST, emailing overdue invoices' contacts.
 - **Import-as-draft**: CSV invoice import now stages every row as DRAFT (approve→send to post). Nothing hits the ledger until reviewed.
 - **Manual past invoices**: optional Invoice # field on New Invoice + back-dated issue date.
 - Rate-limit (429) & undeliverable (422) mapped to friendly errors; client-side email validation.
@@ -103,14 +104,14 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 
 ### Stage 13 batch ✅ (2026-06, iteration_13) — 4 P0 features + email link fix
 - **Email link fix**: managed Resend proxy silently drops attachments; PDFs now delivered via a secure first-party download link (`document_tokens` collection, 60-day expiry, `GET /api/public/documents/{token}`) inside a unified branded email template with the company logo at top (`GET /api/public/entities/{id}/logo`). `render_email` rewritten (logo header + download button). Verified: send 200, link 200 PDF, logo 200.
-- **AI PDF Invoice Import**: `POST /entities/{id}/bills/ai-extract` (Gemini 3 Flash `gemini-3-flash-preview` via Emergent key) → supplier/dates/line-items/totals → review modal (`AiBillImportModal.js`) → DRAFT bill. "Import from PDF" on Bills page.
+- **AI PDF Invoice Import**: `POST /entities/{id}/bills/ai-extract` uses the backend OpenAI service to extract supplier, dates, line items, and totals for review in `AiBillImportModal.js` before creating a DRAFT bill.
 - **Purchase & Sales Orders**: `purchase_orders`/`sales_orders` collections. CRUD + `/status` + `/convert` (PO→draft bill, SO→draft invoice) + `/pdf` (new PDF kinds). Pages `/purchase-orders`, `/sales-orders` + shared `OrderEditorModal.js`. Nav under Purchases/Sales.
 - **Project Tracking & Invoicing**: `projects`/`time_entries`/`project_costs`. CRUD + `/summary` (budget/actual/variance/unbilled insights) + `/time` + `/costs` + `/invoice` (draft invoice from unbilled billable time+costs, marks invoiced). Pages `/projects`, `/projects/:id`. Nav "Projects".
-- **Prior-Year Opening Balances**: `POST /entities/{id}/opening-balances` posts one balanced opening-balance JE (auto-plugs difference to Retained Earnings 3000, idempotent replace). `POST /opening-balances/ai-extract` (Gemini) reads a prior-year trial balance PDF and auto-matches rows to the COA. Page `/opening-balances` (nav Ledger).
+- **Prior-Year Opening Balances**: `POST /entities/{id}/opening-balances` posts one balanced opening-balance JE (auto-plugs difference to Retained Earnings 3000, idempotent replace). `POST /opening-balances/ai-extract` uses the backend OpenAI service to read a prior-year trial balance PDF and match rows to the COA. Page `/opening-balances` (nav Ledger).
 
 ### Stage 14 batch ✅ (2026-06, iteration_14) — bank statements, invoice PO/notes, data reset
 - **Invoice Customer PO + Notes**: `customer_po_number` + `notes` on invoices; shown on the PDF (Customer PO meta row + Notes block). Fields on New/Edit Invoice.
-- **Bank statement AI PDF import (async job)**: `POST /entities/{id}/bank-accounts/{bank}/ai-extract` starts a background Gemini job (`extract_jobs`), thread-offloaded (`asyncio.to_thread`) so the app stays responsive during ~140s reads; frontend polls `GET .../ai-extract/{job_id}` then imports. Handles the FNB/Standard-Bank layout (Date, Description, Payments=out, Deposits=in, Bank fees=out, Balance; 'DD Mon YY' dates).
+- **Bank statement PDF import (async job)**: `POST /entities/{id}/bank-accounts/{bank}/ai-extract` starts a background extraction job (`extract_jobs`), thread-offloaded so the app stays responsive; the frontend polls `GET .../ai-extract/{job_id}` then imports. Text PDFs use the deterministic parser; scanned PDFs use the backend OpenAI service.
 - **Robust CSV import**: header-aware `parseBankCsv` supports Payments/Deposits/Bank-fees or Amount columns and DD/MM/YYYY, ISO or 'DD Mon YY' dates.
 - **Delete statements**: imports tagged with `import_batch_id`+`statement_name`; `GET .../batches` + `DELETE .../batches/{batch_id}` (also removes categorisation JEs). "Statements" modal on the Reconcile view.
 - **Reset Company Data (admin)**: `POST /entities/{id}/reset-data` {categories, confirm_name} (owner/admin, name-guarded). Page `/reset-data` (nav Admin → Reset Data). Categories: sales, purchases, bank_reconciliation, opening_balances, journal_entries, inventory, fixed_assets, projects, recurring, audit. Keeps COA/tax/contacts/products/settings.
@@ -124,9 +125,9 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 - Tech-debt notes (non-blocking, from code review): `_best_bank_match` lacks source_type tie-break; `list_bank_transactions` loads all bank-GL JEs per request (could $nin used_ids); `_prior_year_map` uses find_one (fine while opening-balance JE is idempotent-single).
 
 ### Stage 17 batch ✅ (2026-06, iteration_17) — receipts, smart categorise, 2FA, contacts, bank PDF P0 fix
-- **P0 Bank statement PDF fix**: replaced the slow/failing Gemini reader with a deterministic pymupdf column parser (`_parse_bank_pdf_text`) that assigns each right-aligned amount to Payments(out)/Deposits(in)/Bank-fees(out)/Balance by nearest header right-edge. `_run_bank_extract` tries it first, Gemini fallback only for scanned PDFs. Verified on the real Standard Bank 6-month statement: 450 txns, in R995,552.15 / out R932,899.14 (exact), descriptions populated. Fixes both "won't read PDF" and "all money in". pymupdf added to requirements.
-- **Receipt scanning**: `POST /entities/{id}/receipts/ai-extract` (image or PDF via Gemini) + `_suggest_expense_account`. `ScanReceiptModal` on Bills page ("Scan Receipt" button, camera capture) → choose **Quick Expense** (`POST /entities/{id}/expenses` → balanced JE Dr expense+VAT / Cr bank) or **Draft Bill**.
-- **Smart Categorise**: `POST /entities/{id}/bank-transactions/{txn_id}/ai-categorize` (Gemini picks best expense/income account). "AI suggest" button in the reconcile Categorise tab.
+- **P0 Bank statement PDF fix**: `_parse_bank_pdf_text` deterministically parses text PDFs by aligning amounts with Payments, Deposits, Bank fees, and Balance headers. Scanned PDFs use the backend OpenAI service. Verified on a Standard Bank six-month statement: 450 transactions with matching totals and populated descriptions.
+- **Receipt scanning**: `POST /entities/{id}/receipts/ai-extract` uses the backend OpenAI service for images and PDFs, then `_suggest_expense_account` proposes an account. `ScanReceiptModal` on Bills page ("Scan Receipt" button, camera capture) → choose **Quick Expense** (`POST /entities/{id}/expenses` → balanced JE Dr expense+VAT / Cr bank) or **Draft Bill**.
+- **Smart Categorise**: `POST /entities/{id}/bank-transactions/{txn_id}/ai-categorize` uses the backend OpenAI service to suggest an expense or income account. "AI suggest" button in the reconcile Categorise tab.
 - **Two-Factor Auth (email OTP)**: per-user `twofa_enabled`; login returns `{twofa_required}` and emails a 6-digit code (sha256-hashed in `otp_codes`, 10-min expiry, max 5 attempts). `POST /auth/2fa/verify` completes login; `POST /auth/2fa/toggle`. Login OTP step + Settings toggle (TwoFactorSection).
 - **Contacts**: added `contact_person` + `postal_address` (name = Company Name; VAT = tax_number); CSV import (`POST /entities/{id}/contacts/import` + client `parseContactsCsv` + "Import CSV" button); delete now blocks with a clear message when linked to invoices OR bills.
 
@@ -147,7 +148,7 @@ Multi-entity, double-entry accounting web application for Hapo Group (holding co
 
 ### Stage 21 (2026-11-05, iteration_19) — statements, reminder cadence, brand accents, Paystack (dormant)
 - **Brand accents**: invoice/quote/reminder/statement emails use each entity's `brand_color` (Settings → Brand Colour) as accent.
-- **Customer statements**: `POST /entities/{id}/contacts/{cid}/statement/email` (Receipt button on customer rows in Contacts) — table of open invoices, total outstanding, overdue highlight. Monthly cron `customer-statements` (`0 6 1 * *` UTC = 8am SAST on the 1st) for entities with `auto_statements`; idempotent via `cron_runs`.
+- **Customer statements**: `POST /entities/{id}/contacts/{cid}/statement/email` (Receipt button on customer rows in Contacts) — table of open invoices, total outstanding, overdue highlight. Backend schedule at 08:00 SAST on the 1st for entities with `auto_statements`; run history is persisted in `cron_runs`.
 - **Reminder cadence**: `_run_payment_reminders` only for entities with `auto_reminders`; sends highest reached 7/14/30-day stage once, tracked in `invoices.reminder_stages_sent`; stage-specific copy.
 - **Settings → Customer Emails card**: per-company toggles (`PUT /entities/{id}/email-automation`) + online-payments status.
 - **Statement PDF (2026-11-05)**: `_statement_pdf` (ReportLab, brand-colour header rule + table head, logo, customer block, total outstanding, open invoices w/ days overdue, ageing summary Current/1-30/31-60/61-90/90+, banking details, page footer) attached to every statement email (manual + monthly) as `Statement_{Customer}_{date}.pdf`. Rendered & visually verified; live send via Resend returned 200.

@@ -1,0 +1,13 @@
+diff --git a/node_modules/rollup-plugin-terser/package.json b/node_modules/rollup-plugin-terser/package.json
+index 3ccfee6..f35c6f4 100644
+--- a/node_modules/rollup-plugin-terser/package.json
++++ b/node_modules/rollup-plugin-terser/package.json
+@@ -34,7 +34,7 @@
+   "dependencies": {
+     "@babel/code-frame": "^7.10.4",
+     "jest-worker": "^26.2.1",
+-    "serialize-javascript": "^4.0.0",
++    "serialize-javascript": "^7.1.4",
+     "terser": "^5.0.0"
+   },
+   "peerDependencies": {

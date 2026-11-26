@@ -194,7 +194,7 @@ def render_email(entity_name: str, heading: str, message: str, meta_rows: list,
         cells.append(_cta(pay_url, pay_label, accent, primary=True))
     if download_url:
         cells.append(_cta(download_url, download_label, accent, primary=not pay_url))
-    button = (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 4px"><tr>'
+    button = ('<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 4px"><tr>'
               + '<td style="width:10px"></td>'.join(cells) + '</tr></table>') if cells else ""
     rows = "".join(
         f'<tr><td style="padding:11px 0;border-top:1px solid #EEF1F6;font-family:{_EMAIL_FONT};'

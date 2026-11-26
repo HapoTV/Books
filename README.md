@@ -73,7 +73,7 @@ The exact actions available on a page depend on the user's role and the selected
 - Some sales and purchase documents support foreign currencies, but all seeded companies use ZAR as their main currency. Exchange-rate gains and losses when payments are made are not fully handled.
 - Bank transactions are imported from files. The application does not connect directly to banks to download transactions.
 - Payroll is not included.
-- Some file and AI features still depend on services from Emergent. File storage has not yet been fully moved to a service managed by Hapo.
-- Recurring invoices, bills, reminders, and depreciation need a working scheduler.
+- Files use private Supabase Storage, and the backend calls OpenAI directly for supported AI features.
+- The Hapo-controlled scheduler is implemented but disabled by default. Deploy it with `HAPO_SCHEDULER_ENABLED=true`, verify its run history, then disable the legacy Emergent cron jobs.
 - AI suggestions, bank matches, and generated documents must be checked before approval or use.
 - Financial reports and VAT calculations should be checked by the responsible accountant before they are used for official reporting.

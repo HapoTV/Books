@@ -144,7 +144,6 @@ class TestContacts:
         ri = requests.post(f"{BASE_URL}/api/entities/{entity_id}/invoices",
                            json=inv_payload, headers=owner_headers, timeout=30)
         assert ri.status_code == 200, ri.text
-        inv_id = ri.json()["id"]
 
         # try delete contact → 400
         rd = requests.delete(f"{BASE_URL}/api/entities/{entity_id}/contacts/{cid}",

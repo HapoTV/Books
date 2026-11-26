@@ -1,8 +1,8 @@
 # Hapo Books — Project Guide
 
-**Review date:** 11 November 2026
+**Review date:** 19 November 2026
 
-> This guide explains what the project appears to do based on the code. Mr D should review it and add or correct details about how the business wants each feature to work. This will help the developer understand the business rules and the application.
+> This guide describes the application and the business rules Mr D has confirmed. Remaining work and unresolved decisions are listed in Sections 5 and 6.
 
 ## 1. What is Hapo Books?
 
@@ -69,7 +69,7 @@ The app is set up mainly for South African businesses. It uses South African ran
 ### Administration and group pages
 
 | **Audit Trail** — `/audit-trail` | Shows a record of selected changes and actions in the app. | It may not record every action. Do not treat it as a complete external audit system until its coverage is confirmed. |
-| **Company Branding** — `/settings` | Sets company details, logo, colour, and the details shown on documents. It also includes email reminders and the user's two-step sign-in setting. | Logo and file features still depend on the current file-storage service. Email settings in the app are not the same as setting up the server's email key. |
+| **Company Branding** — `/settings` | Sets company details, logo, colour, and the details shown on documents. It also includes email reminders and sign-in security settings. | Logo and file features use Supabase Storage. Email settings in the app are not the same as setting up the server's email key. Authenticator-app codes are not yet available. |
 | **Team & Access** — `/team` | Lets authorised users add colleagues and choose which companies each person can access and what they can do. | Give people only the access they need. Share temporary passwords safely and ask users to change them if the app supports that process. |
 | **Reset Company Data** — `/reset-data` | Lets an owner or admin erase selected test or transaction data for one company. | This cannot be undone. Do not use it on real company records. Check the selected company and categories carefully first. |
 | **Group Consolidation** — `/consolidation` | Shows combined figures for the group when the holding company is selected. | This is a basic combined view. It does not yet remove transactions between group companies or handle all group accounting rules. |
@@ -117,126 +117,49 @@ An invoice may change sales, VAT, customer balances, and stock accounts. The exa
 - **Website:** React and JavaScript. These build the pages and forms people use.
 - **Server:** Python and FastAPI. It receives requests from the website and applies the app's rules.
 - **Database:** Supabase PostgreSQL stores the app's records. For now, many records are stored in JSON-style columns to help move from the old database. The tables have not yet been fully redesigned for accounting.
-- **Sign-in:** Passwords are protected, and the app uses sign-in tokens and company-specific roles. Email code verification is optional.
+- **Sign-in:** Passwords are protected, and the app uses sign-in tokens and company-specific roles. An email OTP is required at every sign-in; authenticator-app OTP is not yet implemented.
 - **Email:** The app sends email through the configured Resend account. The Emergent email option has been removed from the sending code. A local test email was received. Production email settings can be added when the app is deployed.
-- **Files and AI:** Some logo, receipt, and document-reading features still use Emergent services. These have not all been moved to services controlled by Hapo.
+- **Files and AI:** Files use the private Supabase Storage bucket. Bill, receipt, scanned bank-statement, transaction-categorization, and opening-balance AI features call OpenAI through the backend, configured with `OPENAI_API_KEY` and `OPENAI_MODEL`. AI results must be checked against the source documents.
 - **Payments:** Paystack code is present. It needs account details, provider setup, and testing before payments should be used.
-- **Scheduled tasks:** Some automatic invoices, bills, reminders, and depreciation depend on scheduled jobs. If the app moves away from Emergent hosting, these jobs need another scheduler.
+- **Scheduled tasks:** The backend scheduler is implemented with South Africa time, PostgreSQL run history, a cross-instance lease, and Super Admin monitoring/retry endpoints. It starts only when `HAPO_SCHEDULER_ENABLED=true`; deploy and verify it before disabling the legacy Emergent cron configuration. Email-job retries require delivery confirmation because messages can be resent.
 
-## 5. What is done and what still needs work
+## 5. Work still to do
 
-### Features present in the project
+This section lists unfinished validation, implementation, and go-live work only.
 
-- Separate records for multiple companies and a way to switch companies.
-- Pages for sales, purchases, projects, stock, assets, banks, accounts, and reports.
-- Supabase database setup and a tool for importing the old MongoDB export.
-- Email sending through Resend. The local test was accepted by Resend and arrived in the inbox.
+### Validate the integrations
 
-The earlier database import work reported 1,297 records imported and checked. This does not guarantee that the current app or a future production server is working correctly.
+1. **Test file storage through the app.** Eight referenced objects were copied to Supabase Storage and hash-verified; the one-time Emergent migration utility and its credential dependency have been removed. Verify company-logo and receipt uploads, downloads, and existing file references through the app.
+2. **Test AI features through the app.** Use safe sample documents to verify bill and receipt extraction, scanned bank-statement extraction, transaction categorization, and opening-balance extraction. Compare results with the source and confirm errors are clear before relying on AI output.
 
-### Important work still to do
+### Complete security and business workflows
 
-1. **Move file storage away from Emergent.** The local server could not start Emergent file storage successfully. Logo, receipt, and other file features may not work. Choose a new storage service, move existing files, update the app, and test uploads and downloads.
-2. **Review other Emergent services.** Find every remaining use of Emergent for file storage or AI. Decide what to keep and what to replace.
-3. **Set up automatic jobs outside Emergent if needed.** Recurring bills, invoices, reminders, and depreciation need a reliable scheduler and a way to check if jobs ran.
-4. **Set up production when ready to deploy.** Add the required private settings to the hosting service, set the website and server addresses, turn on secure connections, and arrange database backups. Local settings do not automatically move to the hosted app.
-5. **Improve the database structure.** Many records are still stored in a flexible JSON format. Plan a safer, clearer structure and test how to restore data from backups.
-6. **Test full accounting work.** Test creating, approving, paying, voiding, and reconciling records. Check that the account entries and reports match what the accountant expects.
-7. **Test user access and company privacy.** Check what each role can see and change, and make sure one company cannot see another company's private records without permission.
-8. **Have an accountant check reports and VAT.** Confirm the report totals and VAT calculations before using them for official accounts or SARS submissions.
-9. **Improve foreign-currency accounting.** The app can create some foreign-currency documents, but it does not yet fully record exchange-rate gains or losses when payments are made. Group currency conversion is also missing.
-10. **Improve group reports.** The group view does not yet remove transactions between Hapo companies or handle all group accounting needs.
-11. **Prepare the app for daily use.** Add tests, helpful error messages, monitoring, backups, restore instructions, and support notes.
-12. **Keep the project limits clear.** The app does not currently have live bank connections or payroll.
+3. **Add authenticator-app OTP and recovery.** Implement per-user authenticator enrollment and verification, login challenges, one-use recovery codes, and a secure, audited process for users who lose access to their authenticator or email.
+4. **Finalize role permissions and company isolation.** Define the actions each role can perform for each assigned company, enforce them on the backend, and test that users cannot access another company's data without permission.
+5. **Implement high-value transaction approvals.** Add approval and rejection handling for the transactions Mr D specified, prevent unapproved items from being finalized, and audit each decision.
+6. **Complete audit-trail coverage.** Verify that sign-in activity, invitations, access changes, company changes, financial actions, approvals, recovery, and data resets are recorded without storing passwords or OTP codes.
+7. **Set a safe policy for Reset Company Data.** Decide who may use it and whether it must be disabled outside development; enforce and test that policy before production.
 
-## 6. Suggested next steps
+### Prepare for go-live
 
-While development is still happening:
+8. **Deploy and verify the Hapo scheduler.** Set `HAPO_SCHEDULER_ENABLED=true` in the deployed backend, confirm each of the five schedules and run-history/retry endpoints, then disable the legacy Emergent cron jobs. Keep the legacy triggers until the backend scheduler is confirmed operational.
+9. **Configure and test Paystack.** Add production account settings and verify the payment flow before accepting real payments.
+10. **Prepare production hosting and operations.** Configure private settings and HTTPS URLs, rotate development credentials, set up backups and a tested restore process, and add monitoring, useful error reporting, and support instructions.
+11. **Complete accounting acceptance testing and accountant review.** Test creating, approving, paying, voiding, importing, and reconciling records. Verify account entries, bank reconciliation, reports, and VAT calculations before official use.
 
-1. Keep Supabase as the app's database and Resend as its email service.
-2. Fix or replace Emergent file storage so logos, receipts, and documents can be tested.
-3. Test the main sales, purchase, bank, stock, and report flows using safe test records.
-4. Ask Mr D to explain any business rules that are missing or unclear.
-5. Record problems and add tests so future changes do not break working features.
-6. Plan hosting, automatic jobs, backups, and production settings when the project is ready to deploy.
+### Complete longer-term accounting and technical work
 
-Do not use **Reset Company Data** on real business records. Do not approve bills or other records just because AI filled in the form. Always check the source document and the resulting account entries.
+12. **Finish foreign-currency accounting.** Record exchange-rate gains and losses when foreign-currency invoices are settled and support group-currency conversion.
+13. **Improve group reporting.** Add intercompany eliminations and verify the consolidated results against the group's accounting rules.
+14. **Improve the database structure.** Plan and test a safer relational model to replace the current flexible JSON-style records, with a migration and restore plan.
 
-## Conclusion: questions for Mr D
+Do not use **Reset Company Data** on real business records. Do not approve bills or other records just because AI filled in the form. Always check the source document and resulting account entries.
 
-Before the developer changes sign-in, invitations, or permissions, Mr D should confirm the rules below. The answers will help the developer build the app the way Hapo needs it to work.
+## 6. Decisions still needed from Mr D
 
-### Who can use the app?
+Only the following requirements still need clarification:
 
-1. **Is Hapo Books only for Hapo staff who are invited by an administrator?**
-
-   Suggested rule: yes. People should not be able to create their own accounts from the sign-in page.
-
-2. **Should Mr D be the main administrator?**
-
-   Please confirm which account belongs to Mr D and whether only that account can add or remove other administrators.
-
-3. **Can Mr D appoint sub-administrators?**
-
-   If yes, what should they be allowed to manage? For example, can they invite staff, set permissions, or only manage selected companies?
-
-4. **How should a new person join?**
-
-   Suggested flow: Mr D enters their name and email in Team & Access, chooses what they can do, and sends an invitation link. The person opens that link, creates their own password, and can only use the pages and companies allowed by Mr D. Should the link expire after a set time or stop working after it is used once?
-
-5. **How should access be removed or changed?**
-
-   Who can disable a person, change their company access, or remove their role? Should the app keep a record of who made each change?
-
-### What should each person be allowed to do?
-
-6. **Which companies can each person access?**
-
-   Should permissions be set separately for every subsidiary and for the holding company?
-
-7. **Which actions should each role allow?**
-
-   Please say who can view, add, edit, approve, post, void, export, invite people, change settings, and reset data. Should users have different permissions for sales, purchases, banking, reports, and administration?
-
-8. **Who can create or change administrators?**
-
-   Should this be limited to Mr D, or can he give that power to selected sub-administrators?
-
-### Sign-in security
-
-9. **Should every person enter an email OTP code every time they sign in?**
-
-   Please confirm whether this is required for all accounts, including Mr D and sub-administrators. Also confirm how long a code should work and whether a user can request another code.
-
-10. **What should happen if a person cannot access their email or forgets their password?**
-
-    Please confirm who can help them regain access and how the app should check their identity.
-
-11. **Should the app limit repeated failed sign-in attempts or temporarily lock an account?**
-
-    Please confirm what the user should see and who can unlock the account.
-
-### Other rules to confirm
-
-12. **Which actions must be recorded in the audit trail?**
-
-    Suggested examples: sign-in attempts, invitations, permission changes, changes to company details, approvals, posted or voided transactions, and data resets.
-
-13. **Who may reset company data, and should this page be disabled outside development?**
-
-    Resetting data permanently deletes records, so this needs a clear rule.
-
-14. **Which features must work before Hapo Books is used for real company records?**
-
-    Please confirm the priority for file uploads, email, scheduled invoices and bills, bank reconciliation, VAT reports, payments, backups, and group reports.
-
-### Current app behaviour to check against these answers
-
-- Public registration is disabled in the sign-in page and rejected by the server. A Super Admin invites new users by email and assigns their entity roles.
-- An invitation link expires after seven days and can be used once. The invitee sets and confirms a password on the sign-in page; it must be at least eight characters and include an uppercase letter, a number, and a special character. The invited email is prefilled and cannot be changed.
-- Users can request a password reset with a six-digit email code. Reset codes expire after ten minutes, have a five-attempt limit, and can only be used once. A successful reset signs out existing sessions; authenticator-app recovery is not available yet.
-- Five incorrect passwords lock an account until a Super Admin unlocks it. Starting when three attempts remain, the sign-in page warns the user how many attempts remain and that a Super Admin must unlock the account after lockout. Unlock actions are available from Team & Access and recorded in the audit trail.
-- Team actions let Super Admins resend pending invitations or delete another member's account and all role assignments. Deletion preserves historical transactions and audit records and cannot remove the current or primary Super Admin.
-- When `FRONTEND_URL` is unset, local invitations use the requesting app's localhost origin; each computer opening that link must run the app locally against the same backend/database. Public invitation links still require HTTPS.
-- Every sign-in, including a new user's first sign-in after accepting an invitation, requires a one-time email code. This requirement cannot be disabled in account settings.
-- The app has several roles, but Mr D should confirm the exact permissions each role needs. The developer should enforce those rules on the server as well as hide or show actions in the website.
+1. **Role permissions:** For each staff role, specify which actions are allowed—view, create, edit, approve, post, void, export, and manage settings. Company access remains limited to the companies each person is invited to.
+2. **High-value approvals:** Confirm exactly which transaction types require approval above R10,000, whether the threshold is calculated before or after VAT, and whether an appointed Super Admin may approve when Mr D is unavailable. Also confirm whether the creator may approve their own transaction.
+3. **Authenticator policy:** Decide whether an enrolled user can sign in with either an email OTP or an authenticator code, or must provide both. Confirm the identity check for Mr D's assisted recovery when a user loses access to both methods.
+4. **Company-data reset:** Confirm who may reset company data and whether the reset page should be unavailable outside development.

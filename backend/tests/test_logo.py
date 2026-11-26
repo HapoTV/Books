@@ -1,5 +1,4 @@
 """Backend tests for company logo / branding feature (Stage: Logos)."""
-import io
 import os
 import struct
 import zlib
@@ -7,7 +6,7 @@ import zlib
 import pytest
 import requests
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://subsidiary-books.preview.emergentagent.com").rstrip("/")
+BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
 API = f"{BASE_URL}/api"
 
 OWNER_EMAIL = "dumile@hapogroup.co.za"

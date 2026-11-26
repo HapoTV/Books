@@ -1,47 +1,93 @@
-"""Emergent object storage helpers for logo uploads."""
+"""Private Supabase Storage helpers for logos and uploaded documents."""
+
 import os
+from urllib.parse import quote
+
 import requests
 
-STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
-STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
 APP_NAME = "hapo-accounting"
+DEFAULT_BUCKET = "Books_storage"
 
-_storage_key = None
+
+def _settings():
+    project_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+    service_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    bucket = (
+        os.environ.get("SUPABASE_STORAGE_BUCKET") or DEFAULT_BUCKET
+    ).strip()
+    if not project_url or not service_key or not bucket:
+        raise RuntimeError(
+            "Supabase Storage is not configured. Set SUPABASE_URL and "
+            "SUPABASE_SERVICE_ROLE_KEY; SUPABASE_STORAGE_BUCKET defaults to "
+            f"{DEFAULT_BUCKET}."
+        )
+    if not project_url.startswith(
+        ("https://", "http://")
+    ):
+        raise RuntimeError("SUPABASE_URL must be an HTTP(S) URL.")
+    return project_url, service_key, bucket
 
 
-def init_storage(force: bool = False):
-    global _storage_key
-    if _storage_key and not force:
-        return _storage_key
-    resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": os.environ.get("EMERGENT_LLM_KEY")}, timeout=30)
-    resp.raise_for_status()
-    _storage_key = resp.json()["storage_key"]
-    return _storage_key
+def _auth_headers(service_key: str) -> dict:
+    return {
+        "apikey": service_key,
+        "Authorization": f"Bearer {service_key}",
+    }
+
+
+def _object_url(path: str) -> str:
+    project_url, _, bucket = _settings()
+    if not isinstance(path, str) or not path or "\\" in path:
+        raise ValueError("Invalid storage object path.")
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("Invalid storage object path.")
+    return (
+        f"{project_url}/storage/v1/object/{quote(bucket, safe='')}/"
+        f"{quote(path, safe='/')}"
+    )
+
+
+def init_storage() -> str:
+    project_url, service_key, bucket = _settings()
+    response = requests.get(
+        f"{project_url}/storage/v1/bucket/{quote(bucket, safe='')}",
+        headers=_auth_headers(service_key),
+        timeout=30,
+    )
+    response.raise_for_status()
+    if response.json().get("public") is not False:
+        raise RuntimeError(
+            f"Supabase Storage bucket {bucket!r} must be private."
+        )
+    return bucket
 
 
 def put_object(path: str, data: bytes, content_type: str) -> dict:
-    key = init_storage()
-    resp = requests.put(
-        f"{STORAGE_URL}/objects/{path}",
-        headers={"X-Storage-Key": key, "Content-Type": content_type},
-        data=data, timeout=120,
+    _, service_key, _ = _settings()
+    response = requests.post(
+        _object_url(path),
+        headers={
+            **_auth_headers(service_key),
+            "Content-Type": content_type,
+            "x-upsert": "true",
+        },
+        data=data,
+        timeout=120,
     )
-    if resp.status_code == 404:
-        key = init_storage(force=True)
-        resp = requests.put(
-            f"{STORAGE_URL}/objects/{path}",
-            headers={"X-Storage-Key": key, "Content-Type": content_type},
-            data=data, timeout=120,
-        )
-    resp.raise_for_status()
-    return resp.json()
+    response.raise_for_status()
+    return {"path": path}
 
 
 def get_object(path: str):
-    key = init_storage()
-    resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
-    if resp.status_code == 404:
-        key = init_storage(force=True)
-        resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
-    resp.raise_for_status()
-    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+    _, service_key, _ = _settings()
+    response = requests.get(
+        _object_url(path),
+        headers=_auth_headers(service_key),
+        timeout=60,
+    )
+    response.raise_for_status()
+    content_type = response.headers.get(
+        "Content-Type", "application/octet-stream"
+    )
+    return response.content, content_type

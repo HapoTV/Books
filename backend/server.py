@@ -37,6 +37,7 @@ from auth import (
     get_current_user_from_db,
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
+from ai_service import generate_text
 from storage import init_storage, put_object, get_object, APP_NAME
 from email_util import (
     send_email, render_email, render_invitation_email, render_otp_email,
@@ -44,6 +45,7 @@ from email_util import (
     render_statement_email,
 )
 from database import db
+from scheduler import BackgroundScheduler, JOB_SCHEDULES, latest_due_slot
 
 # ---------------------------------------------------------------------------
 # DB setup
@@ -55,6 +57,7 @@ logger = logging.getLogger("hapo")
 
 ROLE_RANK = {"viewer": 1, "bookkeeper": 2, "accountant": 3, "admin": 4, "owner": 5}
 WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
+HAPO_SCHEDULER_ENABLED = os.environ.get("HAPO_SCHEDULER_ENABLED", "").strip().lower() == "true"
 PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
 PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
 INVITATION_EXPIRY_DAYS = 7
@@ -575,7 +578,7 @@ async def list_entities(user: dict = Depends(current_user)):
 
 
 # ---------------------------------------------------------------------------
-# Company logos (Emergent object storage)
+# Company logos
 # ---------------------------------------------------------------------------
 _MIME = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
          "webp": "image/webp", "svg": "image/svg+xml"}
@@ -967,7 +970,7 @@ async def export_accounts(entity_id: str, format: str = Query("pdf"), user: dict
             [[a["code"], a["name"], a["account_type"], a.get("account_subtype", ""), "Yes" if a["is_active"] else "No"] for a in accounts],
         )
     return _pdf_response(
-        f"Chart of Accounts", _entity_name(entity),
+        "Chart of Accounts", _entity_name(entity),
         ["Code", "Name", "Type", "Subtype", "Active"],
         [[a["code"], a["name"], a["account_type"].title(), a.get("account_subtype", "") or "", "Yes" if a["is_active"] else "No"] for a in accounts],
         filename=f"chart_of_accounts_{entity['name']}", entity=entity,
@@ -1567,7 +1570,7 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, KeepTogether
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
     entity = entity or {}
@@ -1596,7 +1599,6 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
 
     styles = getSampleStyleSheet()
     title_st = ParagraphStyle("t", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=30, textColor=ink, alignment=0, leading=32)
-    subtitle_st = ParagraphStyle("st", parent=styles["Normal"], fontName="Helvetica", fontSize=11, textColor=grey, alignment=0, leading=14)
     sup_st = ParagraphStyle("sup", parent=styles["Normal"], fontSize=9, textColor=ink, leading=12, alignment=2)
     cust_st = ParagraphStyle("cust", parent=styles["Normal"], fontSize=9, textColor=ink, leading=13, alignment=0)
     lbl_st = ParagraphStyle("lbl", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=9, textColor=ink, leading=13, alignment=0)
@@ -2236,7 +2238,7 @@ Rules: Use 0 for unknown numbers and "" for unknown strings. quantity defaults t
 
 @api.post("/entities/{entity_id}/bills/ai-extract")
 async def ai_extract_bill(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
-    """Read a supplier-bill PDF with Gemini 3 Flash and return structured fields
+    """Read a supplier-bill PDF with AI and return structured fields
     for the user to review before saving as a DRAFT bill."""
     await require_entity_access(user, entity_id, "bookkeeper")
     is_pdf = (file.content_type or "") == "application/pdf" or (file.filename or "").lower().endswith(".pdf")
@@ -2245,24 +2247,17 @@ async def ai_extract_bill(entity_id: str, file: UploadFile = File(...), user: di
     data = await file.read()
     if len(data) > 15 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="PDF too large (max 15MB).")
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-    tmp.write(data); tmp.flush(); tmp.close()
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-        chat = LlmChat(
-            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"bill-extract-{uuid.uuid4().hex}",
-            system_message="You extract structured accounting data from invoice PDFs and reply with strict JSON only.",
-        ).with_model("gemini", "gemini-3-flash-preview")
-        pdf_file = FileContentWithMimeType(file_path=tmp.name, mime_type="application/pdf")
-        raw = await chat.send_message(UserMessage(text=_AI_EXTRACT_PROMPT, file_contents=[pdf_file]))
+        raw = await generate_text(
+            _AI_EXTRACT_PROMPT,
+            "You extract structured accounting data from invoice PDFs and reply with strict JSON only.",
+            file_data=data,
+            file_name=file.filename or "bill.pdf",
+            mime_type="application/pdf",
+        )
     except Exception as e:
         logger.error("AI bill extract failed: %s", e)
         raise HTTPException(status_code=502, detail="Could not read the PDF with AI. Please try again or enter the bill manually.")
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception:
-            pass
     parsed = _parse_json_block(raw)
     if not parsed:
         raise HTTPException(status_code=422, detail="The AI could not extract structured data from this PDF.")
@@ -2345,7 +2340,7 @@ async def _suggest_expense_account(entity_id: str, text: str):
 
 @api.post("/entities/{entity_id}/receipts/ai-extract")
 async def ai_extract_receipt(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
-    """Read a photographed or scanned retail receipt (image or PDF) with Gemini
+    """Read a photographed or scanned retail receipt (image or PDF) with AI
     and return structured fields plus a suggested expense account. The user
     then chooses to save it as a DRAFT bill or record it as a quick expense."""
     await require_entity_access(user, entity_id, "bookkeeper")
@@ -2359,24 +2354,17 @@ async def ai_extract_receipt(entity_id: str, file: UploadFile = File(...), user:
     if ct not in _RECEIPT_MIMES:
         ct = "application/pdf" if fn.endswith(".pdf") else "image/jpeg"
     suffix = ".pdf" if ct == "application/pdf" else "." + ct.split("/")[-1]
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    tmp.write(data); tmp.flush(); tmp.close()
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-        chat = LlmChat(
-            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"receipt-{uuid.uuid4().hex}",
-            system_message="You extract structured data from retail receipts and reply with strict JSON only.",
-        ).with_model("gemini", "gemini-3-flash-preview")
-        rf = FileContentWithMimeType(file_path=tmp.name, mime_type=ct)
-        raw = await chat.send_message(UserMessage(text=_AI_EXTRACT_PROMPT, file_contents=[rf]))
+        raw = await generate_text(
+            _AI_EXTRACT_PROMPT,
+            "You extract structured data from retail receipts and reply with strict JSON only.",
+            file_data=data,
+            file_name=file.filename or f"receipt{suffix}",
+            mime_type=ct,
+        )
     except Exception as e:
         logger.error("AI receipt extract failed: %s", e)
         raise HTTPException(status_code=502, detail="Could not read the receipt with AI. Please try again or enter it manually.")
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception:
-            pass
     parsed = _parse_json_block(raw)
     if not parsed:
         raise HTTPException(status_code=422, detail="The AI could not read this receipt.")
@@ -3176,30 +3164,9 @@ _BANK_STMT_PROMPT = """This PDF is a bank statement. Extract EVERY transaction r
 Rules: The statement has columns like Date, Description, Payments, Deposits, Bank fees, Balance. A value in Deposits is money IN (direction "in"); a value in Payments or Bank fees is money OUT (direction "out"). Set amount to the POSITIVE transaction value (never the running Balance). Combine a payment and its bank fee into separate rows if both appear. Convert dates like "09 Mar 26" to ISO 2026-03-09. SKIP any opening-balance / closing-balance / brought-forward summary lines that have no payment or deposit value. Amounts are plain numbers with no symbols, signs or thousands separators."""
 
 
-def _sync_gemini_extract(pdf_path: str, prompt: str, session_id: str) -> str:
-    """Run the (blocking) Gemini call in its own event loop inside a worker thread
-    so a long statement read never blocks the main FastAPI event loop."""
-    import asyncio as _asyncio
-    from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-
-    async def _inner():
-        chat = LlmChat(
-            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=session_id,
-            system_message="You extract bank-statement transactions from PDFs and reply with strict JSON only.",
-        ).with_model("gemini", "gemini-3-flash-preview")
-        pdf_file = FileContentWithMimeType(file_path=pdf_path, mime_type="application/pdf")
-        return await chat.send_message(UserMessage(text=prompt, file_contents=[pdf_file]))
-
-    loop = _asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(_inner())
-    finally:
-        loop.close()
-
-
 async def _run_bank_extract(job_id: str, pdf_bytes: bytes):
     # Fast path: text-based PDFs are parsed deterministically by column position
-    # (accurate money-in/out allocation, no AI latency). Falls back to Gemini
+    # (accurate money-in/out allocation, no AI latency). Falls back to AI
     # only for scanned/image statements with no extractable text.
     try:
         det_rows = await asyncio.to_thread(_parse_bank_pdf_text, pdf_bytes)
@@ -3208,10 +3175,14 @@ async def _run_bank_extract(job_id: str, pdf_bytes: bytes):
     if det_rows:
         await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "done", "rows": det_rows, "count": len(det_rows)}})
         return
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-    tmp.write(pdf_bytes); tmp.flush(); tmp.close()
     try:
-        raw = await asyncio.to_thread(_sync_gemini_extract, tmp.name, _BANK_STMT_PROMPT, f"bankstmt-{job_id}")
+        raw = await generate_text(
+            _BANK_STMT_PROMPT,
+            "You extract bank-statement transactions from PDFs and reply with strict JSON only.",
+            file_data=pdf_bytes,
+            file_name="bank-statement.pdf",
+            mime_type="application/pdf",
+        )
         parsed = _parse_json_block(raw)
         if not parsed:
             await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "error", "error": "The AI could not extract transactions from this PDF."}})
@@ -3233,16 +3204,11 @@ async def _run_bank_extract(job_id: str, pdf_bytes: bytes):
     except Exception as e:
         logger.error("AI bank statement extract failed: %s", e)
         await db.extract_jobs.update_one({"id": job_id}, {"$set": {"status": "error", "error": "Could not read the statement with AI. Please try again or import a CSV."}})
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception:
-            pass
 
 
 @api.post("/entities/{entity_id}/bank-accounts/{bank_id}/ai-extract")
 async def ai_extract_bank_statement(entity_id: str, bank_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
-    """Start a background job to read a bank-statement PDF with Gemini (statements
+    """Start a background job to read a bank-statement PDF with AI (statements
     can be many pages, so this runs async — poll the status endpoint for results)."""
     await require_entity_access(user, entity_id, "bookkeeper")
     ba = await db.bank_accounts.find_one({"id": bank_id, "entity_id": entity_id})
@@ -3556,7 +3522,7 @@ async def reconcile_all(entity_id: str, bank_id: str, user: dict = Depends(curre
 
 @api.post("/entities/{entity_id}/bank-transactions/{txn_id}/ai-categorize")
 async def ai_categorize_transaction(entity_id: str, txn_id: str, user: dict = Depends(current_user)):
-    """Smart Categorise: ask Gemini to pick the best expense/income account for a
+    """Smart Categorise: ask AI to pick the best expense/income account for a
     bank transaction that has no matching invoice or bill."""
     await require_entity_access(user, entity_id)
     txn = await db.bank_transactions.find_one({"id": txn_id, "entity_id": entity_id})
@@ -3577,10 +3543,11 @@ async def ai_categorize_transaction(entity_id: str, txn_id: str, user: dict = De
     prompt = (f"A South African bank transaction reads: \"{txn.get('description') or ''}\" for R{txn['amount']}. "
               f"It is {flow}. Choose the single best-matching account from this list and reply with ONLY its numeric code.\n{coa_str}")
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
-        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"cat-{uuid.uuid4().hex}",
-                       system_message="You are a bookkeeping assistant. Reply with a single account code only.").with_model("gemini", "gemini-3-flash-preview")
-        raw = await chat.send_message(UserMessage(text=prompt))
+        raw = await generate_text(
+            prompt,
+            "You are a bookkeeping assistant. Reply with a single account code only.",
+            json_mode=False,
+        )
     except Exception as e:
         logger.error("AI categorise failed: %s", e)
         raise HTTPException(status_code=502, detail="Could not get an AI suggestion. Please pick an account manually.")
@@ -3856,10 +3823,29 @@ async def _generate_recurring_invoice(rec: dict, run_date: str, user_id: str, us
     return invoice
 
 
-async def _run_due_recurring():
-    today = datetime.now(timezone.utc).date().isoformat()
+def _record_job_failure(failures, item, exc):
+    failures["failure_count"] += 1
+    if len(failures["failures"]) < 100:
+        failures["failures"].append({
+            "item": str(item)[:120],
+            "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+        })
+
+
+def _cron_run_id(request, job_name):
+    webhook_id = request.headers.get("x-webhook-id", "").strip()
+    if not webhook_id:
+        return f"{job_name}:manual:{uuid.uuid4().hex}"
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,200}", webhook_id):
+        raise HTTPException(status_code=400, detail="Invalid webhook run ID")
+    return webhook_id
+
+
+async def _run_due_recurring(as_of=None):
+    today = (as_of or datetime.now(timezone.utc)).date().isoformat()
     recs = await db.recurring_invoices.find({"status": "active"}, {"_id": 0}).to_list(5000)
     generated = 0
+    failures = {"failure_count": 0, "failures": []}
     for rec in recs:
         guard = 0
         while rec["next_run_date"] <= today and (not rec.get("end_date") or rec["next_run_date"] <= rec["end_date"]) and guard < 60:
@@ -3868,6 +3854,7 @@ async def _run_due_recurring():
                 await _generate_recurring_invoice(rec, run_date, "system", "Recurring Scheduler")
             except Exception as e:
                 logger.error("Recurring generation failed for %s: %s", rec.get("id"), e)
+                _record_job_failure(failures, rec.get("id"), e)
                 break
             nxt = _add_month(run_date)
             await db.recurring_invoices.update_one({"id": rec["id"]}, {"$set": {"next_run_date": nxt, "last_run_date": run_date}})
@@ -3875,7 +3862,7 @@ async def _run_due_recurring():
             generated += 1
             guard += 1
     logger.info("Recurring run generated %d invoices", generated)
-    return generated
+    return {"generated": generated, **failures}
 
 
 async def _recurring_with_meta(entity_id: str):
@@ -3964,13 +3951,15 @@ async def run_recurring_now(entity_id: str, rec_id: str, user: dict = Depends(cu
 
 
 @api.post("/cron/recurring-invoices")
-async def cron_recurring_invoices(authorization: Optional[str] = Header(None)):
+async def cron_recurring_invoices(request: Request, authorization: Optional[str] = Header(None)):
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    asyncio.create_task(_run_due_recurring())
-    return {"ok": True, "queued": True}
+    job = "recurring-invoices"
+    scheduled_for = latest_due_slot(scheduled_jobs.schedules[job], datetime.now(timezone.utc))
+    queued = await scheduled_jobs.enqueue(job, _cron_run_id(request, job), scheduled_for)
+    return {"ok": True, "queued": queued}
 
 
 # ------------------------- VAT201 Summary Report -------------------------
@@ -4081,10 +4070,11 @@ async def _generate_recurring_bill(rec: dict, run_date: str, user_id: str, user_
     return bill
 
 
-async def _run_due_recurring_bills():
-    today = datetime.now(timezone.utc).date().isoformat()
+async def _run_due_recurring_bills(as_of=None):
+    today = (as_of or datetime.now(timezone.utc)).date().isoformat()
     recs = await db.recurring_bills.find({"status": "active"}, {"_id": 0}).to_list(5000)
     generated = 0
+    failures = {"failure_count": 0, "failures": []}
     for rec in recs:
         guard = 0
         while rec["next_run_date"] <= today and (not rec.get("end_date") or rec["next_run_date"] <= rec["end_date"]) and guard < 60:
@@ -4093,6 +4083,7 @@ async def _run_due_recurring_bills():
                 await _generate_recurring_bill(rec, run_date, "system", "Recurring Scheduler")
             except Exception as e:
                 logger.error("Recurring bill generation failed for %s: %s", rec.get("id"), e)
+                _record_job_failure(failures, rec.get("id"), e)
                 break
             nxt = _add_month(run_date)
             await db.recurring_bills.update_one({"id": rec["id"]}, {"$set": {"next_run_date": nxt, "last_run_date": run_date}})
@@ -4100,7 +4091,7 @@ async def _run_due_recurring_bills():
             generated += 1
             guard += 1
     logger.info("Recurring bills run generated %d bills", generated)
-    return generated
+    return {"generated": generated, **failures}
 
 
 async def _recurring_bills_with_meta(entity_id: str):
@@ -4187,13 +4178,15 @@ async def run_recurring_bill_now(entity_id: str, rec_id: str, user: dict = Depen
 
 
 @api.post("/cron/recurring-bills")
-async def cron_recurring_bills(authorization: Optional[str] = Header(None)):
+async def cron_recurring_bills(request: Request, authorization: Optional[str] = Header(None)):
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    asyncio.create_task(_run_due_recurring_bills())
-    return {"ok": True, "queued": True}
+    job = "recurring-bills"
+    scheduled_for = latest_due_slot(scheduled_jobs.schedules[job], datetime.now(timezone.utc))
+    queued = await scheduled_jobs.enqueue(job, _cron_run_id(request, job), scheduled_for)
+    return {"ok": True, "queued": queued}
 
 
 # ------------------------- Quotes -------------------------
@@ -4380,6 +4373,14 @@ async def _post_depreciation(entity_id, asset, period_date, amount, user_id, use
     acc_dep = await _account_by_code(entity_id, "1590")
     if not dep_exp or not acc_dep:
         raise HTTPException(status_code=400, detail="Depreciation (6700) or Accumulated Depreciation (1590) account missing")
+    existing = await db.journal_entries.find_one({
+        "entity_id": entity_id,
+        "source_type": "depreciation",
+        "source_id": asset["id"],
+        "date": period_date,
+    }, {"_id": 0, "id": 1})
+    if existing:
+        return existing["id"]
     amount = money(amount)
     je = {
         "id": str(uuid.uuid4()), "entity_id": entity_id, "date": period_date,
@@ -4427,10 +4428,11 @@ async def _depreciate_one(entity_id, asset, user_id, user_name):
     return amt
 
 
-async def _run_due_depreciation():
-    today = datetime.now(timezone.utc).date().isoformat()
+async def _run_due_depreciation(as_of=None):
+    today = (as_of or datetime.now(timezone.utc)).date().isoformat()
     assets = await db.fixed_assets.find({"status": "active"}, {"_id": 0}).to_list(5000)
     posted = 0
+    failures = {"failure_count": 0, "failures": []}
     for a in assets:
         guard = 0
         while a["status"] == "active" and a["next_depreciation_date"] <= today and guard < 120:
@@ -4438,13 +4440,14 @@ async def _run_due_depreciation():
                 r = await _depreciate_one(a["entity_id"], a, "system", "Depreciation Scheduler")
             except Exception as e:
                 logger.error("Depreciation failed for %s: %s", a.get("id"), e)
+                _record_job_failure(failures, a.get("id"), e)
                 break
             if r is None:
                 break
             posted += 1
             guard += 1
     logger.info("Depreciation run posted %d entries", posted)
-    return posted
+    return {"posted": posted, **failures}
 
 
 async def _assets_with_meta(entity_id):
@@ -4520,13 +4523,15 @@ async def run_asset_depreciation(entity_id: str, asset_id: str, user: dict = Dep
 
 
 @api.post("/cron/asset-depreciation")
-async def cron_asset_depreciation(authorization: Optional[str] = Header(None)):
+async def cron_asset_depreciation(request: Request, authorization: Optional[str] = Header(None)):
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    asyncio.create_task(_run_due_depreciation())
-    return {"ok": True, "queued": True}
+    job = "asset-depreciation"
+    scheduled_for = latest_due_slot(scheduled_jobs.schedules[job], datetime.now(timezone.utc))
+    queued = await scheduled_jobs.enqueue(job, _cron_run_id(request, job), scheduled_for)
+    return {"ok": True, "queued": queued}
 
 
 # ------------------------- Historical Invoice Import -------------------------
@@ -5311,12 +5316,13 @@ def _due_stage(inv, today):
     return reached[-1]
 
 
-async def _run_payment_reminders(entity_ids=None):
-    today = datetime.now(timezone.utc).date()
+async def _run_payment_reminders(entity_ids=None, as_of=None):
+    today = (as_of or datetime.now(timezone.utc)).date()
     sys_user = {"id": "system", "full_name": "System"}
     q = {"auto_reminders": True} if entity_ids is None else {"id": {"$in": entity_ids}}
     ids = [e["id"] for e in await db.entities.find(q, {"id": 1}).to_list(100)]
     sent = 0
+    failures = {"failure_count": 0, "failures": []}
     invoices = await db.invoices.find({"entity_id": {"$in": ids}, "status": {"$in": ["sent", "partial"]}}, {"_id": 0}).to_list(5000)
     for inv in invoices:
         if money(inv.get("total", 0) - inv.get("amount_paid", 0)) <= 0:
@@ -5337,16 +5343,19 @@ async def _run_payment_reminders(entity_ids=None):
             sent += 1
         except Exception as e:
             logger.error("Reminder failed for %s: %s", inv.get("invoice_number"), e)
+            _record_job_failure(failures, inv.get("invoice_number"), e)
     logger.info("Payment reminders sent: %d", sent)
-    return sent
+    return {"sent": sent, **failures}
 
 
 @api.post("/cron/payment-reminders")
-async def cron_payment_reminders(authorization: Optional[str] = Header(None)):
+async def cron_payment_reminders(request: Request, authorization: Optional[str] = Header(None)):
     token = (authorization or "").replace("Bearer ", "").strip()
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="unauthorized")
-    asyncio.create_task(_run_payment_reminders())
+    job = "payment-reminders"
+    scheduled_for = latest_due_slot(scheduled_jobs.schedules[job], datetime.now(timezone.utc))
+    await scheduled_jobs.enqueue(job, _cron_run_id(request, job), scheduled_for)
     return {"ok": True}
 
 
@@ -5654,9 +5663,10 @@ def _last_month_range(today):
     return last_end.replace(day=1).isoformat(), last_end.isoformat()
 
 
-async def _run_monthly_statements():
+async def _run_monthly_statements(as_of=None):
     sent = 0
-    start, end = _last_month_range(datetime.now(timezone.utc).date())
+    start, end = _last_month_range((as_of or datetime.now(timezone.utc)).date())
+    failures = {"failure_count": 0, "failures": []}
     for ent in await db.entities.find({"auto_statements": True}, {"_id": 0, "id": 1}).to_list(100):
         ids = await db.invoices.distinct("contact_id", {"entity_id": ent["id"], "status": {"$nin": ["draft", "void"]},
                                                        "issue_date": {"$lte": end}})
@@ -5664,11 +5674,11 @@ async def _run_monthly_statements():
             try:
                 await _email_statement(ent["id"], c, start=start, end=end)
                 sent += 1
-            except HTTPException:
-                continue
             except Exception as e:
                 logger.error("Statement failed for %s: %s", c.get("name"), e)
+                _record_job_failure(failures, c.get("id"), e)
     logger.info("Monthly statements sent: %d (%s to %s)", sent, start, end)
+    return {"sent": sent, "period_start": start, "period_end": end, **failures}
 
 
 @api.post("/cron/customer-statements")
@@ -5677,12 +5687,62 @@ async def cron_customer_statements(request: Request, authorization: Optional[str
     token = (authorization or "").replace("Bearer ", "").strip()
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="unauthorized")
-    run_id = request.headers.get("x-webhook-id") or uuid.uuid4().hex
-    if await db.cron_runs.find_one({"run_id": run_id}):
+    job = "customer-statements"
+    scheduled_for = latest_due_slot(scheduled_jobs.schedules[job], datetime.now(timezone.utc))
+    run_id = _cron_run_id(request, job)
+    queued = await scheduled_jobs.enqueue(job, run_id, scheduled_for)
+    if not queued:
         return {"ok": True, "duplicate": True}
-    await db.cron_runs.insert_one({"run_id": run_id, "job": "customer-statements", "at": datetime.now(timezone.utc).isoformat()})
-    asyncio.create_task(_run_monthly_statements())
     return {"ok": True}
+
+
+class ScheduledJobRetryInput(BaseModel):
+    confirm_partial_effects: bool = False
+    confirm_duplicate_emails: bool = False
+
+
+@api.get("/admin/scheduled-jobs")
+async def scheduled_job_status(user: dict = Depends(current_user)):
+    _assert_super_admin(user)
+    return {
+        "enabled": scheduled_jobs.enabled,
+        "timezone": "Africa/Johannesburg",
+        "jobs": [
+            {
+                "name": job.name,
+                "time": f"{job.hour:02d}:{job.minute:02d}",
+                "day_of_month": job.day_of_month or None,
+                "sends_email": job.sends_email,
+            }
+            for job in JOB_SCHEDULES
+        ],
+    }
+
+
+@api.get("/admin/scheduled-jobs/runs")
+async def scheduled_job_runs(limit: int = Query(100, ge=1, le=500), user: dict = Depends(current_user)):
+    _assert_super_admin(user)
+    return await scheduled_jobs.history(limit)
+
+
+@api.post("/admin/scheduled-jobs/runs/{run_id}/retry")
+async def retry_scheduled_job(
+    run_id: str,
+    body: ScheduledJobRetryInput,
+    user: dict = Depends(current_user),
+):
+    _assert_super_admin(user)
+    try:
+        retry = await scheduled_jobs.retry(
+            run_id,
+            body.confirm_partial_effects,
+            body.confirm_duplicate_emails,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not retry:
+        raise HTTPException(status_code=409, detail="This scheduled run is not eligible for retry")
+    return retry
 
 
 # ---------------------------------------------------------------------------
@@ -6359,7 +6419,7 @@ async def post_opening_balances(entity_id: str, body: OpeningBalancesInput, user
 
 @api.post("/entities/{entity_id}/opening-balances/ai-extract")
 async def ai_extract_opening_balances(entity_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
-    """Read a prior-year trial balance / financial statement PDF with Gemini and
+    """Read a prior-year trial balance / financial statement PDF with AI and
     map each line to this company's chart of accounts for review."""
     await require_entity_access(user, entity_id, "accountant")
     is_pdf = (file.content_type or "") == "application/pdf" or (file.filename or "").lower().endswith(".pdf")
@@ -6368,8 +6428,6 @@ async def ai_extract_opening_balances(entity_id: str, file: UploadFile = File(..
     data = await file.read()
     if len(data) > 15 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="PDF too large (max 15MB).")
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-    tmp.write(data); tmp.flush(); tmp.close()
     prompt = (
         "This PDF is a trial balance or financial statement prepared by an accountant. Extract every ledger "
         "account line and return ONLY a JSON object: {\"as_of_date\": \"YYYY-MM-DD\", \"rows\": [ {\"account_name\": string, "
@@ -6377,21 +6435,16 @@ async def ai_extract_opening_balances(entity_id: str, file: UploadFile = File(..
         "debit OR credit (never both) as a positive number; use 0 for the other. Use \"\" if a code is not shown. "
         "Amounts are plain numbers with no symbols or thousands separators.")
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-        chat = LlmChat(
-            api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"ob-extract-{uuid.uuid4().hex}",
-            system_message="You extract trial-balance data from accounting PDFs and reply with strict JSON only.",
-        ).with_model("gemini", "gemini-3-flash-preview")
-        pdf_file = FileContentWithMimeType(file_path=tmp.name, mime_type="application/pdf")
-        raw = await chat.send_message(UserMessage(text=prompt, file_contents=[pdf_file]))
+        raw = await generate_text(
+            prompt,
+            "You extract trial-balance data from accounting PDFs and reply with strict JSON only.",
+            file_data=data,
+            file_name=file.filename or "opening-balances.pdf",
+            mime_type="application/pdf",
+        )
     except Exception as e:
         logger.error("AI opening-balance extract failed: %s", e)
         raise HTTPException(status_code=502, detail="Could not read the PDF with AI. Please try again or enter balances manually.")
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception:
-            pass
     parsed = _parse_json_block(raw)
     if not parsed:
         raise HTTPException(status_code=422, detail="The AI could not extract a trial balance from this PDF.")
@@ -6521,9 +6574,21 @@ async def lifespan(_app: FastAPI):
             logger.info("Object storage initialized")
         except Exception as e:
             logger.error(f"Storage init failed: {e}")
+        await scheduled_jobs.start()
         yield
     finally:
+        await scheduled_jobs.stop()
         await db.close()
+
+
+scheduled_jobs = BackgroundScheduler(db.cron_runs, enabled=HAPO_SCHEDULER_ENABLED)
+scheduled_jobs.configure({
+    "recurring-invoices": lambda scheduled_for: _run_due_recurring(scheduled_for),
+    "recurring-bills": lambda scheduled_for: _run_due_recurring_bills(scheduled_for),
+    "asset-depreciation": lambda scheduled_for: _run_due_depreciation(scheduled_for),
+    "payment-reminders": lambda scheduled_for: _run_payment_reminders(as_of=scheduled_for),
+    "customer-statements": lambda scheduled_for: _run_monthly_statements(scheduled_for),
+})
 
 
 app = FastAPI(title="Hapo Books", lifespan=lifespan)

@@ -1,0 +1,13 @@
+diff --git a/node_modules/css-minimizer-webpack-plugin/package.json b/node_modules/css-minimizer-webpack-plugin/package.json
+index 906fe44..3f3a04d 100644
+--- a/node_modules/css-minimizer-webpack-plugin/package.json
++++ b/node_modules/css-minimizer-webpack-plugin/package.json
+@@ -63,7 +63,7 @@
+     "jest-worker": "^27.0.2",
+     "postcss": "^8.3.5",
+     "schema-utils": "^4.0.0",
+-    "serialize-javascript": "^6.0.0",
++    "serialize-javascript": "^7.1.4",
+     "source-map": "^0.6.1"
+   },
+   "devDependencies": {

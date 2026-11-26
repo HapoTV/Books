@@ -1,6 +1,5 @@
 """Backend tests for Hapo Group Accounting Stage 1."""
 import os
-import time
 import uuid
 import pytest
 import requests

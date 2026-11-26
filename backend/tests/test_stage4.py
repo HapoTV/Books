@@ -8,7 +8,6 @@ Covers 4 new features on top of prior stages:
 Plus RBAC: viewer/bookkeeper cannot create bank accounts (accountant+); only owner/admin set brand colour.
 """
 import os
-import io
 import uuid
 import pytest
 import requests

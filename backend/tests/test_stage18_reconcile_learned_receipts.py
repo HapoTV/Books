@@ -3,12 +3,10 @@
 Uses the public preview URL from frontend/.env. Owner: dumile@hapogroup.co.za.
 """
 import os
-import io
 import uuid
 import time
 import pytest
 import requests
-from pathlib import Path
 
 # Load REACT_APP_BACKEND_URL from frontend/.env (source of truth)
 try:
@@ -219,7 +217,7 @@ class TestReceiptVault:
         r = s2.post(f"{BASE_URL}/api/entities/{entity_id}/receipts/ai-extract",
                     files=files, timeout=120)
         # AI may fail on a 1x1 png (422) but should still store the receipt? Actually
-        # look at server: on Gemini failure it returns 502 before returning receipt_key.
+        # look at server: on AI failure it returns 502 before returning receipt_key.
         # If AI fails, skip receipt tests that need receipt_key from this call and use direct upload approach.
         if r.status_code != 200:
             pytest.skip(f"ai-extract could not process tiny png ({r.status_code}); "
