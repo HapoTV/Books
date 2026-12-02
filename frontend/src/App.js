@@ -1,5 +1,6 @@
 import "@/App.css";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { ThemeProvider } from "next-themes";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { Layout } from "@/components/Layout";
 import { InviteLanding, Loading, PublicOnly } from "./components/PublicOnly";
@@ -61,58 +62,65 @@ function InviteRoute() {
 function App() {
   return (
     <div className="App">
-      <BrowserRouter>
-        <AuthProvider>
-          <Routes>
-            <Route path="/" element={<InviteRoute />} />
-            <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
-            <Route path="/pay/result" element={<PayResult />} />
-            <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
-            <Route path="/accounts" element={<Protected><Accounts /></Protected>} />
-            <Route path="/journals" element={<Protected><Journals /></Protected>} />
-            <Route path="/journals/new" element={<Protected><JournalEditor /></Protected>} />
-            <Route path="/journals/:id" element={<Protected><JournalEditor /></Protected>} />
-            <Route path="/contacts" element={<Protected><Contacts /></Protected>} />
-            <Route path="/invoices" element={<Protected><Invoices /></Protected>} />
-            <Route path="/invoices/new" element={<Protected><InvoiceEditor /></Protected>} />
-            <Route path="/invoices/:id" element={<Protected><InvoiceEditor /></Protected>} />
-            <Route path="/recurring-invoices" element={<Protected><RecurringInvoices /></Protected>} />
-            <Route path="/recurring-bills" element={<Protected><RecurringBills /></Protected>} />
-            <Route path="/quotes" element={<Protected><Quotes /></Protected>} />
-            <Route path="/quotes/new" element={<Protected><QuoteEditor /></Protected>} />
-            <Route path="/quotes/:id" element={<Protected><QuoteEditor /></Protected>} />
-            <Route path="/products" element={<Protected><Products /></Protected>} />
-            <Route path="/fixed-assets" element={<Protected><FixedAssets /></Protected>} />
-            <Route path="/inventory" element={<Protected><Inventory /></Protected>} />
-            <Route path="/reorder-report" element={<Protected><ReorderReport /></Protected>} />
-            <Route path="/asset-disposals" element={<Protected><AssetDisposals /></Protected>} />
-            <Route path="/budget" element={<Protected><Budget /></Protected>} />
-            <Route path="/audit-trail" element={<Protected><AuditTrail /></Protected>} />
-            <Route path="/trial-balance" element={<Protected><TrialBalance /></Protected>} />
-            <Route path="/profit-loss" element={<Protected><ProfitLoss /></Protected>} />
-            <Route path="/balance-sheet" element={<Protected><BalanceSheet /></Protected>} />
-            <Route path="/aged-receivables" element={<Protected><AgedReceivables /></Protected>} />
-            <Route path="/aged-payables" element={<Protected><AgedPayables /></Protected>} />
-            <Route path="/cash-flow" element={<Protected><CashFlow /></Protected>} />
-            <Route path="/vat-report" element={<Protected><VATReport /></Protected>} />
-            <Route path="/banking" element={<Protected><Banking /></Protected>} />
-            <Route path="/bills" element={<Protected><Bills /></Protected>} />
-            <Route path="/bills/new" element={<Protected><BillEditor /></Protected>} />
-            <Route path="/bills/:id" element={<Protected><BillEditor /></Protected>} />
-            <Route path="/purchase-orders" element={<Protected><PurchaseOrders /></Protected>} />
-            <Route path="/sales-orders" element={<Protected><SalesOrders /></Protected>} />
-            <Route path="/projects" element={<Protected><Projects /></Protected>} />
-            <Route path="/projects/:id" element={<Protected><ProjectDetail /></Protected>} />
-            <Route path="/opening-balances" element={<Protected><OpeningBalances /></Protected>} />
-            <Route path="/reset-data" element={<Protected><ResetData /></Protected>} />
-            <Route path="/consolidation" element={<Protected><Consolidation /></Protected>} />
-            <Route path="/settings" element={<Protected><Settings /></Protected>} />
-            <Route path="/team" element={<Protected><Team /></Protected>} />
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
-          <Toaster position="top-right" />
-        </AuthProvider>
-      </BrowserRouter>
+      <ThemeProvider
+        attribute="class"
+        defaultTheme="light"
+        enableSystem={false}
+        storageKey="hapo_theme"
+      >
+        <BrowserRouter>
+          <AuthProvider>
+            <Routes>
+              <Route path="/" element={<InviteRoute />} />
+              <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
+              <Route path="/pay/result" element={<PayResult />} />
+              <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
+              <Route path="/accounts" element={<Protected><Accounts /></Protected>} />
+              <Route path="/journals" element={<Protected><Journals /></Protected>} />
+              <Route path="/journals/new" element={<Protected><JournalEditor /></Protected>} />
+              <Route path="/journals/:id" element={<Protected><JournalEditor /></Protected>} />
+              <Route path="/contacts" element={<Protected><Contacts /></Protected>} />
+              <Route path="/invoices" element={<Protected><Invoices /></Protected>} />
+              <Route path="/invoices/new" element={<Protected><InvoiceEditor /></Protected>} />
+              <Route path="/invoices/:id" element={<Protected><InvoiceEditor /></Protected>} />
+              <Route path="/recurring-invoices" element={<Protected><RecurringInvoices /></Protected>} />
+              <Route path="/recurring-bills" element={<Protected><RecurringBills /></Protected>} />
+              <Route path="/quotes" element={<Protected><Quotes /></Protected>} />
+              <Route path="/quotes/new" element={<Protected><QuoteEditor /></Protected>} />
+              <Route path="/quotes/:id" element={<Protected><QuoteEditor /></Protected>} />
+              <Route path="/products" element={<Protected><Products /></Protected>} />
+              <Route path="/fixed-assets" element={<Protected><FixedAssets /></Protected>} />
+              <Route path="/inventory" element={<Protected><Inventory /></Protected>} />
+              <Route path="/reorder-report" element={<Protected><ReorderReport /></Protected>} />
+              <Route path="/asset-disposals" element={<Protected><AssetDisposals /></Protected>} />
+              <Route path="/budget" element={<Protected><Budget /></Protected>} />
+              <Route path="/audit-trail" element={<Protected><AuditTrail /></Protected>} />
+              <Route path="/trial-balance" element={<Protected><TrialBalance /></Protected>} />
+              <Route path="/profit-loss" element={<Protected><ProfitLoss /></Protected>} />
+              <Route path="/balance-sheet" element={<Protected><BalanceSheet /></Protected>} />
+              <Route path="/aged-receivables" element={<Protected><AgedReceivables /></Protected>} />
+              <Route path="/aged-payables" element={<Protected><AgedPayables /></Protected>} />
+              <Route path="/cash-flow" element={<Protected><CashFlow /></Protected>} />
+              <Route path="/vat-report" element={<Protected><VATReport /></Protected>} />
+              <Route path="/banking" element={<Protected><Banking /></Protected>} />
+              <Route path="/bills" element={<Protected><Bills /></Protected>} />
+              <Route path="/bills/new" element={<Protected><BillEditor /></Protected>} />
+              <Route path="/bills/:id" element={<Protected><BillEditor /></Protected>} />
+              <Route path="/purchase-orders" element={<Protected><PurchaseOrders /></Protected>} />
+              <Route path="/sales-orders" element={<Protected><SalesOrders /></Protected>} />
+              <Route path="/projects" element={<Protected><Projects /></Protected>} />
+              <Route path="/projects/:id" element={<Protected><ProjectDetail /></Protected>} />
+              <Route path="/opening-balances" element={<Protected><OpeningBalances /></Protected>} />
+              <Route path="/reset-data" element={<Protected><ResetData /></Protected>} />
+              <Route path="/consolidation" element={<Protected><Consolidation /></Protected>} />
+              <Route path="/settings" element={<Protected><Settings /></Protected>} />
+              <Route path="/team" element={<Protected><Team /></Protected>} />
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
+            <Toaster position="top-right" />
+          </AuthProvider>
+        </BrowserRouter>
+      </ThemeProvider>
     </div>
   );
 }

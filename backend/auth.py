@@ -21,7 +21,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def get_jwt_secret() -> str:
-    return os.environ["JWT_SECRET"]
+    secret = os.environ.get("JWT_SECRET", "").strip()
+    if len(secret) < 32 or secret.lower().startswith(
+        ("replace-with-", "change-me", "changeme", "your-")
+    ):
+        raise RuntimeError(
+            "JWT_SECRET must be a non-placeholder random secret of at least 32 characters."
+        )
+    return secret
 
 
 def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:

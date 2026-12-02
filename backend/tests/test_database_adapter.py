@@ -6,6 +6,7 @@ from database import (
     _apply_update,
     _projection,
     normalize_database_url,
+    _database_pool_options,
     PostgresDatabase,
     tables,
 )
@@ -88,6 +89,26 @@ def test_supabase_url_uses_async_driver_and_asyncpg_ssl_parameter():
         "postgresql://user:pass@db.example.com:5432/postgres?sslmode=require",
         driver="psycopg",
     ) == "postgresql+psycopg://user:pass@db.example.com:5432/postgres?sslmode=require"
+
+
+def test_database_connection_pool_is_bounded_and_configurable(monkeypatch):
+    monkeypatch.delenv("DB_POOL_SIZE", raising=False)
+    monkeypatch.delenv("DB_MAX_OVERFLOW", raising=False)
+    assert _database_pool_options() == {"pool_size": 5, "max_overflow": 0}
+
+    monkeypatch.setenv("DB_POOL_SIZE", "3")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "2")
+    assert _database_pool_options() == {"pool_size": 3, "max_overflow": 2}
+
+
+def test_database_connection_pool_rejects_invalid_values(monkeypatch):
+    monkeypatch.setenv("DB_POOL_SIZE", "not-an-integer")
+    try:
+        _database_pool_options()
+    except RuntimeError as exc:
+        assert "DB_POOL_SIZE" in str(exc)
+    else:
+        raise AssertionError("Invalid database pool settings should fail explicitly")
 
 
 def test_dynamic_collection_access_used_by_company_data_reset():

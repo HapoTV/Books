@@ -173,6 +173,24 @@ def normalize_database_url(url: str, driver="asyncpg") -> str:
     return urlunsplit((scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def _database_pool_options() -> dict[str, int]:
+    settings = (
+        ("DB_POOL_SIZE", 5, 1),
+        ("DB_MAX_OVERFLOW", 0, 0),
+    )
+    options = {}
+    for name, default, minimum in settings:
+        raw_value = os.environ.get(name, str(default))
+        try:
+            value = int(raw_value)
+        except ValueError as exc:
+            raise RuntimeError(f"{name} must be an integer.") from exc
+        if value < minimum:
+            raise RuntimeError(f"{name} must be at least {minimum}.")
+        options["pool_size" if name == "DB_POOL_SIZE" else "max_overflow"] = value
+    return options
+
+
 def _path_expr(table: Table, path: str):
     parts = path.split(".")
     return func.jsonb_extract_path(table.c.data, *parts)
@@ -488,6 +506,12 @@ class PostgresDatabase:
     def __init__(self):
         self.engine: AsyncEngine | None = None
 
+    async def check_connection(self):
+        if self.engine is None:
+            raise RuntimeError("Database is not connected.")
+        async with self.engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+
     def __getitem__(self, name):
         if name in tables:
             return PostgresCollection(self, name)
@@ -507,6 +531,8 @@ class PostgresDatabase:
             url,
             pool_pre_ping=True,
             json_serializer=lambda value: json.dumps(value, default=str),
+            pool_timeout=30,
+            **_database_pool_options(),
         )
         async with self.engine.connect() as connection:
             await connection.execute(text("SELECT 1"))

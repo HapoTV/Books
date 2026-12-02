@@ -67,6 +67,44 @@ The exact actions available on a page depend on the user's role and the selected
 | Email | Resend |
 | PDF documents | ReportLab and PyMuPDF |
 
+## Deployment preparation
+
+The deployment target is **Vercel for the React frontend** and **Google Cloud Run for the FastAPI backend**, with Supabase PostgreSQL and Storage. This repository includes Vercel configuration, a Cloud Run container, CI checks, and a manually triggered Cloud Run deployment workflow. Project IDs, production domains, and credentials must be configured in the hosting dashboards; do not commit them.
+
+### Vercel frontend
+
+1. Create a Vercel project with the repository's `frontend` directory as its root and connect the repository. The [Vercel configuration](./frontend/vercel.json) builds the CRA site and routes client-side pages back to `index.html`; `frontend/package.json` pins the build to Node.js 24.
+2. Set `REACT_APP_BACKEND_URL` to the Cloud Run service's HTTPS origin in the Vercel Production environment before building. Builds fail if the URL is missing or malformed, and Vercel builds require HTTPS. Add preview backend origins only if they are intentionally allowed by the backend CORS policy.
+
+### Google Cloud Run backend
+
+1. Create a Google Cloud project, enable Cloud Run, Cloud Build, Artifact Registry, and IAM APIs, and create an Artifact Registry Docker repository in the target region. Grant the Cloud Build service account permission to push images. Build an initial image with the repository's [backend Dockerfile](./backend/Dockerfile), using `backend` as the context:
+   ```sh
+   gcloud builds submit backend --project PROJECT_ID --tag REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY/hapo-books-backend:bootstrap
+   ```
+2. Before starting the backend, apply migrations once from the `backend` directory with `alembic upgrade head`. Use a database connection reachable from the migration runner; Supabase recommends a direct connection for migrations where network access permits. CI also generates migration SQL without connecting to a database.
+3. Configure the Cloud Run service using the built image. The container listens on Cloud Run's `PORT` and runs as a non-root user. Use a dedicated runtime service account and grant it Secret Manager access only to the secrets it needs. Enable public invocation so browsers can reach sign-in, invitation, and password-reset endpoints; the application must enforce user authentication and authorization. Keep all backend secrets in Google Secret Manager, never in the frontend or image.
+4. Configure `SUPABASE_DB_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `JWT_SECRET`, `ADMIN_EMAIL`, Resend settings, `FRONTEND_URL`, and `CORS_ORIGINS`. Generate a random `JWT_SECRET` of at least 32 characters; the documented template value is deliberately rejected. The complete variable list and placeholders are in [backend/.env.example](./backend/.env.example). `ADMIN_PASSWORD` is only needed to create the bootstrap admin; remove that secret after the account has been created. Keep `ADMIN_EMAIL` configured. On Cloud Run, startup fails clearly if required settings or template values are missing, and rejects non-HTTPS or placeholder origins.
+5. Configure `/api/health/ready` as both the startup and readiness probe, and `/api/health/live` as the liveness probe. The startup check ensures Cloud Run does not route traffic before the database and private Storage are ready.
+6. For Cloud Run's default IPv4 egress, use the Supabase shared **session** pooler URL (port 5432) copied from the Supabase Connect dialog. The app uses `asyncpg` prepared statements and is not configured for Supabase transaction-pooler mode. Set `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` for the Cloud Run instance limit; total possible connections are `max instances × (pool size + overflow)`, so keep that within the Supabase connection budget.
+7. The first startup seeds the Hapo entities and chart of accounts only if the database has no entities. Confirm the target database before starting the service and temporarily limit the initial Cloud Run deployment to one instance to avoid concurrent bootstrap.
+8. Leave `HAPO_SCHEDULER_ENABLED=false` until Cloud Run has at least one continuously running instance with instance-based CPU allocation, and scheduled job execution and run history have been verified. This scheduler runs in the API process and must not rely on CPU that Cloud Run allocates only while serving a request.
+9. Configure and verify the Resend sender/domain and private Supabase Storage. Keep Paystack and AI features disabled until their production credentials and end-to-end flows have been tested.
+
+### Manual Cloud Run releases
+
+The [backend deployment workflow](./.github/workflows/deploy-backend.yml) runs only when manually dispatched from `main`; it does not deploy on every push. It offers separate `staging` and `production` targets and defaults to staging. Create and configure a Cloud Run service and Artifact Registry repository for each target, then create matching GitHub Actions environments named `staging` and `production`. In each GitHub environment, define these variables with values for that target: `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_ARTIFACT_REPOSITORY`, `CLOUD_RUN_SERVICE`, `GCP_WORKLOAD_IDENTITY_PROVIDER` (the full `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER` resource name), and `GCP_SERVICE_ACCOUNT`.
+
+Configure Workload Identity Federation for each environment without a long-lived service-account key. Restrict each identity provider to this repository, the `main` branch, and its matching GitHub environment (`staging` or `production`). The deployer identity needs permission to write images to that target's Artifact Registry repository, deploy its Cloud Run service, and act as its runtime service account. Protect the GitHub `production` environment with required reviewers; configure staging separately for non-production data. The workflow requires an existing Cloud Run service and updates only its image; configure its runtime identity, secrets, environment variables, scaling, and health probes in Cloud Run first. Database migrations remain a separate, deliberate step and are not run automatically during deployment.
+
+### Release checks
+
+- Copy [frontend/.env.example](./frontend/.env.example) only as a reference; set the actual Vercel build-time backend URL in the Vercel dashboard. Do not commit real credentials.
+- Keep `FRONTEND_URL` and `CORS_ORIGINS` aligned with the exact deployed frontend origin(s); localhost defaults are enabled only outside Cloud Run.
+- Before using real records, verify backups and a restore, monitoring/alerts, permissions and company isolation, and the accounting workflows with an accountant.
+
+The backend's bootstrap administrator is created from `ADMIN_EMAIL` and `ADMIN_PASSWORD` only when that account does not already exist. Changing these variables does not reset an existing user's password; use the supported password recovery flow for a password change.
+
 ## Important limits and work still needed
 
 - The current group reports do not remove transactions between Hapo companies or handle every group-accounting rule.

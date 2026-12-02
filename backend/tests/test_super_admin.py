@@ -98,7 +98,7 @@ def test_super_admin_grant_is_restricted_and_audited(monkeypatch):
         "db",
         SimpleNamespace(users=users, audit_log=audit_log),
     )
-    monkeypatch.setenv("ADMIN_EMAIL", "primary@example.com")
+    monkeypatch.setenv("ADMIN_EMAIL", " primary@example.com ")
 
     result = asyncio.run(server.set_super_admin(
         server.SuperAdminInput(user_id=str(target_id), is_super_admin=True),
@@ -134,6 +134,74 @@ def test_primary_admin_cannot_be_demoted(monkeypatch):
 
     assert exc.value.status_code == 400
     assert users.documents[0]["is_super_admin"] is True
+
+
+def test_bootstrap_does_not_reset_existing_admin_password(monkeypatch):
+    admin_id = ObjectId()
+    existing = {
+        "_id": admin_id,
+        "email": "primary@example.com",
+        "password_hash": "user-managed-password-hash",
+    }
+
+    class Users:
+        async def find_one(self, query):
+            assert query == {"email": "primary@example.com"}
+            return existing
+
+        async def insert_one(self, _document):
+            raise AssertionError("Existing admin must not be re-created")
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=Users()))
+    monkeypatch.setenv("ADMIN_EMAIL", " primary@example.com ")
+    monkeypatch.setenv("ADMIN_PASSWORD", "old-bootstrap-password")
+
+    result = asyncio.run(server._ensure_bootstrap_admin())
+
+    assert result == str(admin_id)
+    assert existing["password_hash"] == "user-managed-password-hash"
+
+
+def test_bootstrap_creates_admin_when_missing(monkeypatch):
+    admin_id = ObjectId()
+    inserted = {}
+
+    class Users:
+        async def find_one(self, _query):
+            return None
+
+        async def insert_one(self, document):
+            inserted.update(document)
+            return SimpleNamespace(inserted_id=admin_id)
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=Users()))
+    monkeypatch.setattr(server, "hash_password", lambda password: f"hashed:{password}")
+    monkeypatch.setenv("ADMIN_EMAIL", "  PRIMARY@example.com  ")
+    monkeypatch.setenv("ADMIN_PASSWORD", "initial-bootstrap-password")
+    monkeypatch.setenv("ADMIN_NAME", "Primary Admin")
+
+    result = asyncio.run(server._ensure_bootstrap_admin())
+
+    assert result == str(admin_id)
+    assert inserted["email"] == "primary@example.com"
+    assert inserted["full_name"] == "Primary Admin"
+    assert inserted["password_hash"] == "hashed:initial-bootstrap-password"
+
+
+def test_bootstrap_rejects_template_password_when_admin_is_missing(monkeypatch):
+    class Users:
+        async def find_one(self, _query):
+            return None
+
+        async def insert_one(self, _document):
+            raise AssertionError("A placeholder bootstrap password must not be used")
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=Users()))
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@hapogroup.co.za")
+    monkeypatch.setenv("ADMIN_PASSWORD", "replace-with-a-unique-bootstrap-password")
+
+    with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+        asyncio.run(server._ensure_bootstrap_admin())
 
 
 def test_company_owner_cannot_manage_user_access():

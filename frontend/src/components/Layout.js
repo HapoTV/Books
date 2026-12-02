@@ -36,7 +36,10 @@ import {
   CaretDoubleRight,
   List,
   X,
+  Sun,
+  Moon,
 } from "@phosphor-icons/react";
+import { useTheme } from "next-themes";
 
 const NAV_SECTIONS = [
   { label: null, items: [{ to: "/dashboard", label: "Dashboard", icon: SquaresFour }] },
@@ -107,6 +110,8 @@ function getCollapsedSections() {
 
 export function Layout({ children }) {
   const { user, logout, activeEntity } = useAuth();
+  const { resolvedTheme, setTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsedSections, setCollapsedSections] = React.useState(getCollapsedSections);
@@ -210,7 +215,7 @@ export function Layout({ children }) {
       >
         <div className="app-sidebar__brand">
           <Link to="/dashboard" onClick={() => setMobileSidebarOpen(false)} className="app-sidebar__brand-link" data-testid="brand-logo">
-            <img src="/logos/Hapo2.svg" alt="" className="w-20 h-10 shrink-0 object-contain" />
+            <img src="/logos/Hapo2-transparent.svg" alt="" className="w-20 h-10 shrink-0 object-contain" />
             <span className="app-sidebar__brand-name font-chivo font-black">Books</span>
           </Link>
           <button
@@ -339,6 +344,19 @@ export function Layout({ children }) {
             <EntitySwitcher />
           </div>
           <div className="app-topbar__account">
+            <button
+              type="button"
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              className="app-theme-toggle"
+              data-testid="theme-toggle"
+              title={`Switch to ${isDark ? "light" : "dark"} mode`}
+              aria-label={`Switch to ${isDark ? "light" : "dark"} mode`}
+              aria-pressed={isDark}
+            >
+              {isDark
+                ? <Sun size={19} weight="bold" aria-hidden="true" />
+                : <Moon size={19} weight="bold" aria-hidden="true" />}
+            </button>
             <div className="app-topbar__user">
               <div className="app-topbar__user-name">{user?.full_name || "User"}</div>
               <div className="app-topbar__user-email">{user?.email}</div>

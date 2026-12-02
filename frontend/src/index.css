@@ -1017,3 +1017,467 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+html.dark {
+  color-scheme: dark;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #39475c;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #52637e;
+}
+
+.dark body {
+  background:
+    radial-gradient(ellipse at 9% 7%, rgba(52, 83, 153, 0.18), transparent 34rem),
+    radial-gradient(ellipse at 86% 16%, rgba(57, 78, 132, 0.16), transparent 32rem),
+    radial-gradient(ellipse at 78% 88%, rgba(34, 91, 104, 0.12), transparent 38rem),
+    var(--page);
+}
+
+.dark .app-sidebar {
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.dark .app-sidebar__collapse:hover,
+.dark .app-sidebar__mobile-close:hover,
+.dark .app-mobile-menu:hover,
+.dark .app-sign-out:hover,
+.dark .app-theme-toggle:hover {
+  border-color: var(--line);
+  background: rgba(91, 116, 161, 0.2);
+  color: #b7c9ff;
+}
+
+.dark .app-nav-link > svg {
+  color: #9cacc6;
+}
+
+.dark .app-nav-link:hover {
+  border-color: rgba(160, 181, 222, 0.2);
+  background: rgba(102, 128, 176, 0.14);
+  color: var(--ink);
+}
+
+.dark .app-nav-link.is-active {
+  border-color: rgba(112, 145, 236, 0.3);
+  background: linear-gradient(110deg, rgba(52, 76, 126, 0.72), rgba(38, 56, 93, 0.72));
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(220, 232, 255, 0.08);
+  color: #bdccff;
+}
+
+.dark .app-entity-card {
+  border-color: var(--glass-border);
+  background: rgba(22, 34, 53, 0.55);
+}
+
+.dark .app-entity-card:hover {
+  border-color: rgba(112, 145, 236, 0.36);
+  background: rgba(39, 57, 88, 0.82);
+}
+
+.dark .app-avatar {
+  border-color: rgba(183, 201, 237, 0.2);
+  background: linear-gradient(145deg, #34496f, #263956);
+  color: #d7e2ff;
+}
+
+.dark .app-topbar {
+  border-bottom-color: var(--line);
+  background: rgba(16, 23, 37, 0.72);
+}
+
+.app-theme-toggle {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.4);
+  color: var(--ink-2);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.app-theme-toggle:hover {
+  border-color: rgba(105, 139, 236, 0.3);
+  background: rgba(255, 255, 255, 0.76);
+  color: var(--klein);
+}
+
+.dark .app-theme-toggle {
+  border-color: var(--line);
+  background: rgba(24, 35, 54, 0.72);
+  color: #c4d2f3;
+}
+
+.dark .app-sign-out {
+  border-color: var(--line);
+  background: rgba(24, 35, 54, 0.56);
+}
+
+.dark .app-brand-accent {
+  opacity: 0.72;
+}
+
+.dark .app-sidebar__brand-link img {
+  filter: invert(1);
+}
+
+.dark .app-shell .bg-white.border {
+  border-color: var(--glass-border);
+  background: var(--glass-card);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(226, 236, 255, 0.04);
+}
+
+.dark .app-shell :where(
+  [class~="bg-white"],
+  [class~="bg-gray-50"],
+  [class~="bg-gray-100"],
+  [class~="bg-gray-200"],
+  [class~="bg-slate-50"],
+  [class~="bg-slate-100"],
+  [class~="bg-zinc-50"],
+  [class~="bg-neutral-50"],
+  [class~="bg-[#D4D4D8]"],
+  [class~="bg-[#E4E4E7]"],
+  [class~="bg-[#F4F4F5]"],
+  [class~="bg-[#F8F9FA]"],
+  [class~="bg-[#FAFBFF]"],
+  [class~="bg-[#F9FAFB]"],
+  [class~="bg-[#F3F4F6]"],
+  [class~="bg-[#F1F5F9]"]
+) {
+  border-color: var(--line);
+  background-color: var(--glass-card);
+}
+
+.dark .app-shell [class~="bg-[#09090B]"] {
+  border-color: rgba(168, 190, 231, 0.18);
+  background-color: #293c61;
+}
+
+.dark .app-shell [class~="bg-[#009951]"] {
+  background-color: #087343;
+}
+
+.dark .app-shell [class*="hover:bg-[#007a41]"]:is(:hover, :active, :focus-visible) {
+  background-color: #075e3f;
+}
+
+.dark .app-shell :where(
+  [class~="bg-[#EEF1F6]"],
+  [class~="bg-[#F1F5F9]"],
+  [class~="bg-[#F3F4F6]"],
+  [class~="bg-[#F4F4F5]"],
+  [class~="bg-[#F5F7FF]"],
+  [class~="bg-[#F8F9FA]"],
+  [class~="bg-[#F9FAFB]"],
+  [class~="bg-[#FAFAFA]"],
+  [class~="bg-[#FAFBFF]"]
+) {
+  background-color: var(--glass-card);
+}
+
+.dark .app-shell :where(
+  [class~="bg-[#EEF2FF]"],
+  [class~="bg-[#E0E7FF]"],
+  [class~="bg-[#DBEAFE]"]
+) {
+  border-color: rgba(132, 160, 226, 0.26);
+  background-color: rgba(66, 94, 151, 0.24);
+}
+
+.dark .app-shell :where([class~="bg-[#F0FDF4]"], [class~="bg-[#DCFCE7]"]) {
+  border-color: rgba(89, 190, 133, 0.25);
+  background-color: rgba(23, 100, 64, 0.24);
+}
+
+.dark .app-shell :where(
+  [class~="bg-[#FEE2E2]"],
+  [class~="bg-[#FEF2F2]"]
+) {
+  border-color: rgba(241, 130, 151, 0.25);
+  background-color: rgba(133, 44, 63, 0.24);
+}
+
+.dark .app-shell :where(
+  [class~="bg-[#FEF3C7]"],
+  [class~="bg-[#FEF9E7]"]
+) {
+  border-color: rgba(224, 181, 85, 0.25);
+  background-color: rgba(126, 91, 28, 0.24);
+}
+
+.dark .app-shell :where(
+  [class*="hover:bg-[#F8F9FA]"],
+  [class*="hover:bg-[#F4F4F5]"],
+  [class*="hover:bg-[#E4E4E7]"],
+  [class*="hover:bg-[#EEF1F6]"],
+  [class*="hover:bg-[#F1F5F9]"],
+  [class*="hover:bg-[#F3F4F6]"],
+  [class*="hover:bg-[#F5F7FF]"],
+  [class*="hover:bg-[#F9FAFB]"],
+  [class*="hover:bg-[#FAFAFA]"]
+):is(:hover, :active, :focus-visible) {
+  border-color: var(--line);
+  background-color: rgba(112, 137, 180, 0.2);
+}
+
+.dark .app-shell :where(
+  [class*="hover:bg-[#EEF2FF]"],
+  [class*="hover:bg-[#E0E7FF]"],
+  [class*="hover:bg-[#DBEAFE]"]
+):is(:hover, :active, :focus-visible) {
+  background-color: rgba(78, 111, 176, 0.38);
+}
+
+.dark .app-shell :where(
+  [class*="hover:bg-[#FEE2E2]"],
+  [class*="hover:bg-[#FEF2F2]"]
+):is(:hover, :active, :focus-visible) {
+  background-color: rgba(151, 55, 75, 0.42);
+}
+
+.dark .app-shell :where(
+  [class*="hover:bg-[#DCFCE7]"],
+  [class*="hover:bg-[#F0FDF4]"]
+):is(:hover, :active, :focus-visible) {
+  background-color: rgba(34, 128, 79, 0.38);
+}
+
+.dark .app-shell :where(
+  [class*="hover:bg-[#FEF3C7]"],
+  [class*="hover:bg-[#FEF9E7]"]
+):is(:hover, :active, :focus-visible) {
+  background-color: rgba(151, 111, 38, 0.4);
+}
+
+.dark .app-shell :where(
+  [class*="hover:bg-gray-50"],
+  [class*="hover:bg-gray-100"],
+  [class*="hover:bg-slate-50"],
+  [class*="hover:bg-slate-100"],
+  [class*="hover:bg-white"]
+):is(:hover, :active, :focus-visible) {
+  background-color: rgba(112, 137, 180, 0.2);
+}
+
+.dark .app-shell :where(
+  [class~="text-[#002FA7]"],
+  [class~="text-[#009951]"],
+  [class~="text-[#166534]"],
+  [class~="text-[#22c55e]"],
+  [class~="text-[#7C3AED]"],
+  [class~="text-[#92400E]"],
+  [class~="text-[#991B1B]"],
+  [class~="text-[#B91C1C]"],
+  [class~="text-[#D97706]"],
+  [class~="text-[#E11D48]"],
+  [class~="text-[#fb7185]"]
+) {
+  color: #a9bcff;
+}
+
+.dark .app-shell :where(
+  [class~="text-[#009951]"],
+  [class~="text-[#166534]"],
+  [class~="text-[#22c55e]"]
+) {
+  color: #69dfa3;
+}
+
+.dark .app-shell :where(
+  [class~="text-[#7C3AED]"]
+) {
+  color: #c4b5fd;
+}
+
+.dark .app-shell :where(
+  [class~="text-[#92400E]"],
+  [class~="text-[#D97706]"]
+) {
+  color: #f5c46b;
+}
+
+.dark .app-shell :where(
+  [class~="text-[#991B1B]"],
+  [class~="text-[#B91C1C]"],
+  [class~="text-[#E11D48]"],
+  [class~="text-[#fb7185]"]
+) {
+  color: #ff91a8;
+}
+
+.dark .app-shell :where(
+  [class*="hover:text-[#002FA7]"],
+  [class*="hover:text-[#00227A]"]
+):is(:hover, :active, :focus-visible) {
+  color: #c2d0ff;
+}
+
+.dark .app-shell :where([class*="hover:text-[#E11D48]"]):is(:hover, :active, :focus-visible) {
+  color: #ff91a8;
+}
+
+.dark .app-shell :where(
+  [class~="border-[#D4D4D8]"],
+  [class~="border-[#DCE3F5]"],
+  [class~="border-[#E6E8EC]"],
+  [class~="border-[#E4E4E7]"],
+  [class~="border-[#F4F4F5]"]
+) {
+  border-color: var(--line);
+}
+
+.dark .app-shell :where(
+  [class~="border-[#C7D2FE]"],
+  [class~="border-[#BBF7D0]"],
+  [class~="border-[#FCA5A5]"],
+  [class~="border-[#FECACA]"],
+  [class~="border-[#FDE68A]"]
+) {
+  border-color: rgba(168, 190, 231, 0.32);
+}
+
+.dark .app-shell :where(
+  [class~="border-gray-100"],
+  [class~="border-gray-200"],
+  [class~="border-gray-300"],
+  [class~="border-slate-100"],
+  [class~="border-slate-200"],
+  [class~="border-zinc-100"],
+  [class~="border-[#E4E4E7]"],
+  [class~="border-[#F4F4F5]"],
+  [class~="border-[#D4D4D8]"]
+) {
+  border-color: var(--line);
+}
+
+.dark :where(
+  [class~="text-black"],
+  [class~="text-gray-950"],
+  [class~="text-gray-900"],
+  [class~="text-gray-800"],
+  [class~="text-gray-700"],
+  [class~="text-slate-950"],
+  [class~="text-slate-900"],
+  [class~="text-slate-800"],
+  [class~="text-slate-700"],
+  [class~="text-zinc-950"],
+  [class~="text-zinc-900"],
+  [class~="text-zinc-800"],
+  [class~="text-zinc-700"],
+  [class~="text-[#09090B]"],
+  [class~="text-[#18181B]"],
+  [class~="text-[#27272A]"],
+  [class~="text-[#3F3F46]"]
+) {
+  color: var(--ink);
+}
+
+.dark :where(
+  [class~="text-gray-600"],
+  [class~="text-gray-500"],
+  [class~="text-gray-400"],
+  [class~="text-slate-600"],
+  [class~="text-slate-500"],
+  [class~="text-slate-400"],
+  [class~="text-zinc-600"],
+  [class~="text-zinc-500"],
+  [class~="text-zinc-400"],
+  [class~="text-[#52525B]"],
+  [class~="text-[#71717A]"],
+  [class~="text-[#A1A1AA]"]
+) {
+  color: var(--ink-2);
+}
+
+.dark .app-main thead {
+  background: rgba(35, 49, 72, 0.88);
+}
+
+.dark .app-main tbody tr:hover {
+  background-color: rgba(67, 87, 124, 0.2);
+}
+
+.dark .app-main :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+  select,
+  textarea
+) {
+  border-color: var(--line);
+  background-color: rgba(18, 29, 47, 0.88);
+  color: var(--ink);
+}
+
+.dark .app-main :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+  select,
+  textarea
+):focus {
+  border-color: rgba(112, 145, 236, 0.72);
+  background-color: rgba(23, 36, 57, 0.98);
+}
+
+.dark .app-main input::placeholder,
+.dark .app-main textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.dark .cell-input:focus {
+  background: #182336;
+}
+
+.dark .settings-entities-heading {
+  background-color: var(--page);
+}
+
+.dark .auth-card {
+  border-color: var(--glass-border);
+  background: rgba(23, 35, 55, 0.86);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(226, 236, 255, 0.06);
+}
+
+.dark .auth-card :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"])
+) {
+  border-color: var(--line);
+  background: rgba(16, 25, 41, 0.88);
+  color: var(--ink);
+}
+
+.dark .auth-card :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"])
+):focus {
+  background: rgba(20, 32, 52, 0.98);
+}
+
+.dark .auth-card :where(input, textarea)::placeholder {
+  color: var(--ink-3);
+}
+
+.dark .app-sidebar-backdrop {
+  background: rgba(2, 6, 14, 0.66);
+}
+
+.dark [data-sonner-toaster] {
+  color-scheme: dark;
+}
+
+@media (max-width: 1023px) {
+  .app-topbar__account {
+    gap: 7px;
+  }
+
+  .app-theme-toggle,
+  .app-sign-out {
+    width: 36px;
+    height: 36px;
+  }
+}

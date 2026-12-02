@@ -5,6 +5,8 @@ import { Layout } from "./Layout";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 let mockActiveEntity = null;
+let mockTheme = "light";
+let mockSetTheme;
 
 jest.mock("react-router-dom", () => {
   const React = require("react");
@@ -23,6 +25,10 @@ jest.mock("../context/AuthContext", () => ({
   }),
 }));
 
+jest.mock("next-themes", () => ({
+  useTheme: () => ({ resolvedTheme: mockTheme, setTheme: mockSetTheme }),
+}));
+
 jest.mock("./EntitySwitcher", () => ({
   ...jest.requireActual("./EntitySwitcher"),
   EntitySwitcher: () => null,
@@ -36,6 +42,8 @@ describe("Layout navigation sections", () => {
   beforeEach(() => {
     localStorage.clear();
     mockActiveEntity = null;
+    mockTheme = "light";
+    mockSetTheme = jest.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -79,7 +87,7 @@ describe("Layout navigation sections", () => {
     const brand = container.querySelector('[data-testid="brand-logo"]');
     expect(brand.textContent).toBe("Books");
     const logo = brand.querySelector("img");
-    expect(logo.getAttribute("src")).toBe("/logos/Hapo2.svg");
+    expect(logo.getAttribute("src")).toBe("/logos/Hapo2-transparent.svg");
     expect(logo.className).toContain("w-20 h-10");
   });
 
@@ -87,6 +95,24 @@ describe("Layout navigation sections", () => {
     renderLayout();
 
     expect(container.querySelector('[data-testid="logout-button"]').getAttribute("aria-label")).toBe("Sign out");
+  });
+
+  it("offers a persistent theme control beside the user identity", () => {
+    renderLayout();
+
+    const themeToggle = container.querySelector('[data-testid="theme-toggle"]');
+    const user = container.querySelector(".app-topbar__user");
+    expect(themeToggle.nextElementSibling).toBe(user);
+    expect(themeToggle.getAttribute("aria-label")).toBe("Switch to dark mode");
+    expect(themeToggle.getAttribute("aria-pressed")).toBe("false");
+
+    act(() => themeToggle.click());
+    expect(mockSetTheme).toHaveBeenCalledWith("dark");
+
+    mockTheme = "dark";
+    renderLayout();
+    expect(themeToggle.getAttribute("aria-label")).toBe("Switch to light mode");
+    expect(themeToggle.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("shows the active company's logo in the sidebar card", () => {

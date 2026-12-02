@@ -34,6 +34,7 @@ from auth import (
     verify_password,
     create_access_token,
     create_refresh_token,
+    get_jwt_secret,
     get_current_user_from_db,
 )
 from seed_data import HAPO_ENTITIES, STANDARD_COA
@@ -64,6 +65,7 @@ PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
 INVITATION_EXPIRY_DAYS = 7
 LOGIN_FAILURE_LIMIT = 5
 LOGIN_OTP_RESEND_COOLDOWN_SECONDS = 60
+_storage_ready = False
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +161,144 @@ async def require_entity_access(user: dict, entity_id: str, min_role: str = "vie
     if ROLE_RANK.get(role, 0) < ROLE_RANK.get(min_role, 0):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     return role
+
+
+def _is_https_origin(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+        parsed.port
+    except ValueError:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    return bool(
+        parsed.scheme.lower() == "https"
+        and hostname
+        and hostname not in ("localhost", "127.0.0.1", "::1", "example.com")
+        and not hostname.endswith(
+            (".example.com", ".example.org", ".example.net", ".invalid", ".test")
+        )
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path in ("", "/")
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def validate_cloud_run_config() -> None:
+    if not os.environ.get("K_SERVICE"):
+        return
+
+    required = ("ADMIN_EMAIL", "RESEND_API_KEY", "EMAIL_FROM_EMAIL", "FRONTEND_URL")
+    missing = [name for name in required if not os.environ.get(name, "").strip()]
+    if missing:
+        raise RuntimeError(
+            "Missing required Cloud Run configuration: " + ", ".join(missing)
+        )
+
+    placeholder_secrets = [
+        name
+        for name in ("RESEND_API_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+        if os.environ.get(name, "").strip().lower().startswith(
+            ("replace-with-", "change-me", "changeme", "your-")
+        )
+    ]
+    if placeholder_secrets:
+        raise RuntimeError(
+            "Replace placeholder Cloud Run secrets: "
+            + ", ".join(placeholder_secrets)
+        )
+
+    placeholder_domains = (
+        "example.com",
+        "example.org",
+        "example.net",
+        "invalid",
+        "test",
+        "localhost",
+    )
+    placeholder_emails = []
+    for name in ("ADMIN_EMAIL", "EMAIL_FROM_EMAIL"):
+        local_part, separator, domain = os.environ[name].strip().lower().rpartition("@")
+        if (
+            not separator
+            or not local_part
+            or not domain
+            or domain in placeholder_domains
+            or domain.endswith(
+                tuple(f".{placeholder_domain}" for placeholder_domain in placeholder_domains)
+            )
+        ):
+            placeholder_emails.append(name)
+    if placeholder_emails:
+        raise RuntimeError(
+            "Replace example email addresses in Cloud Run configuration: "
+            + ", ".join(placeholder_emails)
+        )
+
+    frontend_url = os.environ["FRONTEND_URL"].strip()
+    if not _is_https_origin(frontend_url):
+        raise RuntimeError("FRONTEND_URL must be an HTTPS origin without a path.")
+
+    invalid_origins = [
+        origin.strip()
+        for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+        if origin.strip() and not _is_https_origin(origin.strip())
+    ]
+    if invalid_origins:
+        raise RuntimeError(
+            "CORS_ORIGINS must contain only HTTPS origins without paths."
+        )
+
+    webhook_secret = os.environ.get("WEBHOOK_CRON_SECRET", "").strip().lower()
+    if webhook_secret.startswith(
+        ("replace-with-", "change-me", "changeme", "your-")
+    ):
+        raise RuntimeError(
+            "Replace the WEBHOOK_CRON_SECRET placeholder or leave it unset."
+        )
+
+
+def _configured_cors_origins() -> set[str]:
+    origins = set()
+    if not os.environ.get("K_SERVICE"):
+        origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+
+    frontend_url = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
+    if frontend_url:
+        origins.add(frontend_url)
+    origins.update(
+        origin.strip().rstrip("/")
+        for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    )
+    return origins
+
+
+@api.get("/health/live", include_in_schema=False)
+async def health_live():
+    return {"status": "alive"}
+
+
+@api.get("/health/ready", include_in_schema=False)
+async def health_ready():
+    database_ready = False
+    try:
+        await db.check_connection()
+        database_ready = True
+    except Exception as exc:
+        logger.error(
+            "Readiness database check failed (%s)",
+            type(exc).__name__,
+        )
+
+    checks = {"database": database_ready, "storage": _storage_ready}
+    if not all(checks.values()):
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "not_ready", "checks": checks},
+        )
+    return {"status": "ready", "checks": checks}
 
 
 def set_auth_cookies(response: Response, access: str, refresh: str):
@@ -6586,27 +6726,14 @@ async def seed():
         entity_ids = {e["name"]: e["id"] for e in ents}
 
     # Seed admin (owner on all entities)
-    admin_email = os.environ["ADMIN_EMAIL"].lower()
-    admin_pw = os.environ["ADMIN_PASSWORD"]
-    admin_name = os.environ.get("ADMIN_NAME", "Admin")
-    admin = await db.users.find_one({"email": admin_email})
-    if not admin:
-        res = await db.users.insert_one({
-            "email": admin_email, "full_name": admin_name,
-            "password_hash": hash_password(admin_pw),
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        admin_id = str(res.inserted_id)
-    else:
-        admin_id = str(admin["_id"])
-        if not verify_password(admin_pw, admin["password_hash"]):
-            await db.users.update_one({"_id": admin["_id"]}, {"$set": {"password_hash": hash_password(admin_pw)}})
+    admin_id = await _ensure_bootstrap_admin()
     # ensure owner role on all entities
     all_ents = await db.entities.find({}, {"_id": 0}).to_list(100)
     for e in all_ents:
         exists = await db.user_entity_roles.find_one({"user_id": admin_id, "entity_id": e["id"]})
         if not exists:
             await db.user_entity_roles.insert_one({"user_id": admin_id, "entity_id": e["id"], "role": "owner"})
+    admin_email = os.environ["ADMIN_EMAIL"].strip().lower()
     await db.users.update_one({"email": admin_email}, {"$set": {"is_super_admin": True}})
 
     # Seed default tax rates per entity (South African VAT)
@@ -6623,20 +6750,50 @@ async def seed():
             ])
 
 
+async def _ensure_bootstrap_admin():
+    admin_email = os.environ["ADMIN_EMAIL"].strip().lower()
+    admin = await db.users.find_one({"email": admin_email})
+    if admin:
+        return str(admin["_id"])
+
+    admin_pw = os.environ["ADMIN_PASSWORD"]
+    if admin_pw.strip().lower().startswith(
+        ("replace-with-", "change-me", "changeme", "your-")
+    ):
+        raise RuntimeError(
+            "ADMIN_PASSWORD must be replaced with a unique bootstrap password."
+        )
+    admin_name = os.environ.get("ADMIN_NAME", "Admin")
+    result = await db.users.insert_one({
+        "email": admin_email,
+        "full_name": admin_name,
+        "password_hash": hash_password(admin_pw),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return str(result.inserted_id)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _storage_ready
+    _storage_ready = False
+    get_jwt_secret()
+    validate_cloud_run_config()
     await db.connect()
     try:
         await seed()
         try:
             init_storage()
+            _storage_ready = True
             logger.info("Object storage initialized")
         except Exception as e:
+            _storage_ready = False
             logger.error(f"Storage init failed: {e}")
         await scheduled_jobs.start()
         yield
     finally:
         await scheduled_jobs.stop()
+        _storage_ready = False
         await db.close()
 
 
@@ -6653,14 +6810,7 @@ scheduled_jobs.configure({
 app = FastAPI(title="Hapo Books", lifespan=lifespan)
 app.include_router(api)
 
-cors_origins = {"http://localhost:3000", "http://127.0.0.1:3000"}
-if PUBLIC_BASE:
-    cors_origins.add(PUBLIC_BASE)
-cors_origins.update(
-    origin.strip().rstrip("/")
-    for origin in os.environ.get("CORS_ORIGINS", "").split(",")
-    if origin.strip()
-)
+cors_origins = _configured_cors_origins()
 
 # Wrap FastAPI so CORS headers are also applied to unhandled error responses.
 app = CORSMiddleware(
