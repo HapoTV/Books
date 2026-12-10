@@ -4,6 +4,7 @@ import { ThemeProvider } from "next-themes";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { Layout } from "@/components/Layout";
 import { InviteLanding, Loading, PublicOnly } from "./components/PublicOnly";
+import PublicDocumentDownload from "./components/PublicDocumentDownload";
 import Login from "@/pages/Login";
 import PayResult from "@/pages/PayResult";
 import Dashboard from "@/pages/Dashboard";
@@ -74,6 +75,7 @@ function App() {
               <Route path="/" element={<InviteRoute />} />
               <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
               <Route path="/pay/result" element={<PayResult />} />
+              <Route path="/api/public/documents/:token" element={<PublicDocumentDownload />} />
               <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
               <Route path="/accounts" element={<Protected><Accounts /></Protected>} />
               <Route path="/journals" element={<Protected><Journals /></Protected>} />

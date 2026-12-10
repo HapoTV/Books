@@ -94,7 +94,13 @@ def test_application_lifespan_rejects_template_jwt_secret_before_connect(monkeyp
 
 def test_cloud_run_config_requires_email_and_public_frontend(monkeypatch):
     monkeypatch.setenv("K_SERVICE", "hapo-books")
-    for name in ("ADMIN_EMAIL", "RESEND_API_KEY", "EMAIL_FROM_EMAIL", "FRONTEND_URL"):
+    for name in (
+        "ADMIN_EMAIL",
+        "RESEND_API_KEY",
+        "EMAIL_FROM_EMAIL",
+        "FRONTEND_URL",
+        "BACKEND_PUBLIC_URL",
+    ):
         monkeypatch.delenv(name, raising=False)
 
     try:
@@ -103,6 +109,7 @@ def test_cloud_run_config_requires_email_and_public_frontend(monkeypatch):
         assert "ADMIN_EMAIL" in str(exc)
         assert "RESEND_API_KEY" in str(exc)
         assert "FRONTEND_URL" in str(exc)
+        assert "BACKEND_PUBLIC_URL" in str(exc)
     else:
         raise AssertionError("Cloud Run should reject missing required configuration")
 
@@ -113,6 +120,7 @@ def test_cloud_run_config_rejects_template_resend_key(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "replace-with-resend-api-key")
     monkeypatch.setenv("EMAIL_FROM_EMAIL", "books@hapogroup.co.za")
     monkeypatch.setenv("FRONTEND_URL", "https://books.hapogroup.co.za")
+    monkeypatch.setenv("BACKEND_PUBLIC_URL", "https://api.hapogroup.co.za")
 
     try:
         server.validate_cloud_run_config()
@@ -128,6 +136,7 @@ def test_cloud_run_config_requires_https_origins(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "resend-placeholder")
     monkeypatch.setenv("EMAIL_FROM_EMAIL", "books@hapogroup.co.za")
     monkeypatch.setenv("FRONTEND_URL", "http://books.hapogroup.co.za")
+    monkeypatch.setenv("BACKEND_PUBLIC_URL", "https://api.hapogroup.co.za")
     monkeypatch.setenv("CORS_ORIGINS", "http://books.hapogroup.co.za")
 
     try:
@@ -144,6 +153,7 @@ def test_cloud_run_config_rejects_non_https_cors_origin(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "resend-placeholder")
     monkeypatch.setenv("EMAIL_FROM_EMAIL", "books@hapogroup.co.za")
     monkeypatch.setenv("FRONTEND_URL", "https://books.hapogroup.co.za")
+    monkeypatch.setenv("BACKEND_PUBLIC_URL", "https://api.hapogroup.co.za")
     monkeypatch.setenv("CORS_ORIGINS", "http://preview.hapogroup.co.za")
 
     try:
@@ -160,12 +170,52 @@ def test_cloud_run_config_accepts_https_origins(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "resend-placeholder")
     monkeypatch.setenv("EMAIL_FROM_EMAIL", "books@hapogroup.co.za")
     monkeypatch.setenv("FRONTEND_URL", "https://books.hapogroup.co.za")
+    monkeypatch.setenv("BACKEND_PUBLIC_URL", "https://api.hapogroup.co.za")
     monkeypatch.setenv(
         "CORS_ORIGINS",
         "https://books.hapogroup.co.za, https://preview.hapogroup.co.za",
     )
 
     assert server.validate_cloud_run_config() is None
+
+
+def test_cloud_run_config_rejects_non_https_backend_public_url(monkeypatch):
+    monkeypatch.setenv("K_SERVICE", "hapo-books")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@hapogroup.co.za")
+    monkeypatch.setenv("RESEND_API_KEY", "resend-placeholder")
+    monkeypatch.setenv("EMAIL_FROM_EMAIL", "books@hapogroup.co.za")
+    monkeypatch.setenv("FRONTEND_URL", "https://books.hapogroup.co.za")
+    monkeypatch.setenv("BACKEND_PUBLIC_URL", "http://api.hapogroup.co.za")
+
+    try:
+        server.validate_cloud_run_config()
+    except RuntimeError as exc:
+        assert "BACKEND_PUBLIC_URL" in str(exc)
+    else:
+        raise AssertionError("Cloud Run should reject a non-HTTPS backend public URL")
+
+
+def test_document_download_links_use_the_backend_origin(monkeypatch):
+    inserted = []
+
+    class DocumentTokens:
+        async def insert_one(self, document):
+            inserted.append(document)
+
+    monkeypatch.setattr(server, "db", SimpleNamespace(document_tokens=DocumentTokens()))
+    monkeypatch.setattr(
+        server,
+        "BACKEND_PUBLIC_URL",
+        "https://hapo-books-staging-65163883318.europe-west2.run.app",
+    )
+
+    url = asyncio.run(server._make_doc_link("entity-id", "invoice", "invoice-id", "invoice"))
+
+    assert url.startswith(
+        "https://hapo-books-staging-65163883318.europe-west2.run.app/api/public/documents/"
+    )
+    assert inserted[0]["token"] == url.rsplit("/", 1)[-1]
+    assert inserted[0]["expires_at"]
 
 
 def test_cloud_run_cors_uses_only_configured_origins(monkeypatch):

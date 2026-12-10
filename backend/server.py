@@ -61,7 +61,7 @@ ROLE_RANK = {"viewer": 1, "bookkeeper": 2, "accountant": 3, "admin": 4, "owner":
 WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
 HAPO_SCHEDULER_ENABLED = os.environ.get("HAPO_SCHEDULER_ENABLED", "").strip().lower() == "true"
 PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "")
-PUBLIC_BASE = (os.environ.get("FRONTEND_URL", "") or "").rstrip("/")
+BACKEND_PUBLIC_URL = (os.environ.get("BACKEND_PUBLIC_URL", "") or "").rstrip("/")
 INVITATION_EXPIRY_DAYS = 7
 LOGIN_FAILURE_LIMIT = 5
 LOGIN_OTP_RESEND_COOLDOWN_SECONDS = 60
@@ -189,7 +189,13 @@ def validate_cloud_run_config() -> None:
     if not os.environ.get("K_SERVICE"):
         return
 
-    required = ("ADMIN_EMAIL", "RESEND_API_KEY", "EMAIL_FROM_EMAIL", "FRONTEND_URL")
+    required = (
+        "ADMIN_EMAIL",
+        "RESEND_API_KEY",
+        "EMAIL_FROM_EMAIL",
+        "FRONTEND_URL",
+        "BACKEND_PUBLIC_URL",
+    )
     missing = [name for name in required if not os.environ.get(name, "").strip()]
     if missing:
         raise RuntimeError(
@@ -240,6 +246,10 @@ def validate_cloud_run_config() -> None:
     if not _is_https_origin(frontend_url):
         raise RuntimeError("FRONTEND_URL must be an HTTPS origin without a path.")
 
+    backend_public_url = os.environ["BACKEND_PUBLIC_URL"].strip()
+    if not _is_https_origin(backend_public_url):
+        raise RuntimeError("BACKEND_PUBLIC_URL must be an HTTPS origin without a path.")
+
     invalid_origins = [
         origin.strip()
         for origin in os.environ.get("CORS_ORIGINS", "").split(",")
@@ -273,6 +283,15 @@ def _configured_cors_origins() -> set[str]:
         if origin.strip()
     )
     return origins
+
+
+def _public_api_url(path: str) -> str:
+    if not BACKEND_PUBLIC_URL:
+        raise HTTPException(
+            status_code=503,
+            detail="BACKEND_PUBLIC_URL is not configured for public document links.",
+        )
+    return f"{BACKEND_PUBLIC_URL}{path}"
 
 
 @api.get("/health/live", include_in_schema=False)
@@ -5393,7 +5412,7 @@ async def _make_doc_link(entity_id, doc_type, doc_id, doc_kind):
         "created_at": datetime.now(timezone.utc).isoformat(),
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=60)).isoformat(),
     })
-    return f"{PUBLIC_BASE}/api/public/documents/{token}"
+    return _public_api_url(f"/api/public/documents/{token}")
 
 
 @api.get("/public/documents/{token}")
@@ -5440,7 +5459,11 @@ async def _email_document(entity_id, doc, kind, to, message, user, heading_prefi
     meta.append((f"Total ({cur})", f"{money(doc.get('total', 0)):,.2f}"))
     if reminder:
         meta.append((f"Balance Due ({cur})", f"{balance:,.2f}"))
-    logo_url = f"{PUBLIC_BASE}/api/public/entities/{entity_id}/logo" if entity.get("logo_path") else None
+    logo_url = (
+        _public_api_url(f"/api/public/entities/{entity_id}/logo")
+        if entity.get("logo_path")
+        else None
+    )
     download_url = await _make_doc_link(entity_id, doc_type=("invoice" if kind == "invoice" else "quote"),
                                         doc_id=doc["id"], doc_kind=doc_kind)
     download_label = "Download Quote (PDF)" if kind == "quote" else "Download Invoice (PDF)"
@@ -5959,7 +5982,7 @@ async def _make_pay_link(entity_id, inv):
         "created_at": datetime.now(timezone.utc).isoformat(),
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=90)).isoformat(),
     })
-    return f"{PUBLIC_BASE}/api/public/pay/{token}"
+    return _public_api_url(f"/api/public/pay/{token}")
 
 
 @api.get("/public/pay/{token}")
