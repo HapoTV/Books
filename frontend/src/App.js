@@ -3,7 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { ThemeProvider } from "next-themes";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { Layout } from "@/components/Layout";
-import { InviteLanding, Loading, PublicOnly } from "./components/PublicOnly";
+import { Loading, PublicOnly } from "./components/PublicOnly";
 import PublicDocumentDownload from "./components/PublicDocumentDownload";
 import Login from "@/pages/Login";
 import PayResult from "@/pages/PayResult";
@@ -52,14 +52,6 @@ function Protected({ children }) {
   return <Layout>{children}</Layout>;
 }
 
-function InviteRoute() {
-  return (
-    <InviteLanding>
-      <PublicOnly><Login /></PublicOnly>
-    </InviteLanding>
-  );
-}
-
 function App() {
   return (
     <div className="App">
@@ -72,7 +64,7 @@ function App() {
         <BrowserRouter>
           <AuthProvider>
             <Routes>
-              <Route path="/" element={<InviteRoute />} />
+              <Route path="/" element={<Login />} />
               <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
               <Route path="/pay/result" element={<PayResult />} />
               <Route path="/api/public/documents/:token" element={<PublicDocumentDownload />} />

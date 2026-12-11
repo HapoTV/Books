@@ -742,8 +742,24 @@ async def toggle_2fa(body: TwoFAToggleInput, user: dict = Depends(current_user))
 
 @api.post("/auth/logout")
 async def logout(response: Response, user: dict = Depends(current_user)):
-    response.delete_cookie("access_token", path="/")
-    response.delete_cookie("refresh_token", path="/")
+    await db.users.update_one(
+        {"_id": ObjectId(user["id"])},
+        {"$inc": {"token_version": 1}},
+    )
+    response.delete_cookie(
+        "access_token",
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="none",
+    )
+    response.delete_cookie(
+        "refresh_token",
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="none",
+    )
     return {"ok": True}
 
 
@@ -6845,4 +6861,5 @@ app = CORSMiddleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )

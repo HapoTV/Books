@@ -53,12 +53,17 @@ export function AuthProvider({ children }) {
   };
 
   const logout = async () => {
+    let logoutError;
     try {
       await client.post("/auth/logout");
-    } catch {}
-    localStorage.removeItem("hapo_token");
-    setUser(false);
-    setEntities([]);
+    } catch (error) {
+      logoutError = error;
+    } finally {
+      localStorage.removeItem("hapo_token");
+      setUser(false);
+      setEntities([]);
+    }
+    if (logoutError) throw logoutError;
   };
 
   const switchEntity = (id) => {

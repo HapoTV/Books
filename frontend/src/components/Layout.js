@@ -40,6 +40,7 @@ import {
   Moon,
 } from "@phosphor-icons/react";
 import { useTheme } from "next-themes";
+import { toast } from "sonner";
 
 const NAV_SECTIONS = [
   { label: null, items: [{ to: "/dashboard", label: "Dashboard", icon: SquaresFour }] },
@@ -364,8 +365,13 @@ export function Layout({ children }) {
             <div className="app-avatar app-avatar--top" aria-hidden="true">{initials}</div>
             <button
               onClick={async () => {
-                await logout();
-                navigate("/login");
+                try {
+                  await logout();
+                } catch {
+                  toast.error("Signed out here, but the server could not revoke your session. Check your connection and sign out again.");
+                } finally {
+                  navigate("/login", { replace: true });
+                }
               }}
               className="app-sign-out"
               data-testid="logout-button"
