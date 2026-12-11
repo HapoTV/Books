@@ -151,3 +151,70 @@ def test_recurring_schedules_display_the_tax_inclusive_total(monkeypatch):
 
     assert invoices[0]["total"] == 115
     assert bills[0]["total"] == 115
+
+
+def test_document_pdf_totals_align_with_item_description_and_amount_columns():
+    import pymupdf
+
+    invoice = {
+        "invoice_number": "INV-LAYOUT",
+        "quote_number": "QUO-LAYOUT",
+        "bill_number": "BILL-LAYOUT",
+        "order_number": "ORDER-LAYOUT",
+        "issue_date": "2026-01-01",
+        "due_date": "2026-01-31",
+        "currency": "ZAR",
+        "subtotal": 300,
+        "tax_total": 45,
+        "total": 345,
+        "amount_paid": 0,
+        "lines": [
+            {
+                "description": "Consulting service",
+                "quantity": 2,
+                "unit_price": 100,
+                "tax_rate_percent": 15,
+                "net": 200,
+            },
+            {
+                "description": "Support service",
+                "quantity": 1,
+                "unit_price": 100,
+                "tax_rate_percent": 15,
+                "net": 100,
+            },
+        ],
+    }
+    for kind in ("invoice", "quote", "bill", "purchase_order", "sales_order"):
+        pdf_bytes, _ = server._invoice_pdf(
+            {"name": "Example Company"},
+            {"name": "Example Customer"},
+            invoice,
+            kind=kind,
+            as_bytes=True,
+        )
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+            page = document[0]
+            spans = [
+                span
+                for block in page.get_text("dict")["blocks"]
+                for line in block.get("lines", [])
+                for span in line["spans"]
+            ]
+
+        def span_for(text):
+            return next(span for span in spans if span["text"].strip() == text)
+
+        description_x = span_for("Description")["bbox"][0]
+        item_description_x = span_for("Consulting service")["bbox"][0]
+        subtotal_label_x = span_for("Subtotal")["bbox"][0]
+        item_amount_right = span_for("200.00")["bbox"][2]
+        subtotal_amount_right = span_for("300.00")["bbox"][2]
+        tax_amount_right = span_for("45.00")["bbox"][2]
+        total_amount_right = span_for("345.00")["bbox"][2]
+
+        assert abs(description_x - item_description_x) < 1, kind
+        assert abs(description_x - subtotal_label_x) < 1, kind
+        assert abs(item_amount_right - subtotal_amount_right) < 1, kind
+        assert abs(item_amount_right - tax_amount_right) < 1, kind
+        assert abs(item_amount_right - total_amount_right) < 1, kind

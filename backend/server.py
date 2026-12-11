@@ -1875,7 +1875,8 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
     for l in inv["lines"]:
         data.append([Paragraph(l["description"], td_st), f"{l['quantity']:,.2f}", fmt(l["unit_price"]),
                      f"{l['tax_rate_percent']:g}%", fmt(l["net"])])
-    tbl = Table(data, colWidths=[84 * mm, 20 * mm, 26 * mm, 14 * mm, 30 * mm], repeatRows=1)
+    column_widths = [84 * mm, 20 * mm, 26 * mm, 14 * mm, 30 * mm]
+    tbl = Table(data, colWidths=column_widths, repeatRows=1)
     tbl.setStyle(TableStyle([
         ("FONTSIZE", (0, 0), (-1, -1), 9),
         ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("ALIGN", (0, 0), (0, -1), "LEFT"),
@@ -1888,20 +1889,24 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
         ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
     ]))
 
-    # ---- Totals (right) ----
-    tot_rows = [["Subtotal", fmt(inv["subtotal"])], ["TOTAL VAT", fmt(inv["tax_total"])],
-                [f"TOTAL {cur}", fmt(inv["total"])]]
+    # Keep subtotal and total values on the same description and amount columns as the items.
+    tot_rows = [
+        ["Subtotal", "", "", "", fmt(inv["subtotal"])],
+        ["", "", "", "TOTAL VAT", fmt(inv["tax_total"])],
+        [f"TOTAL {cur}", "", "", "", fmt(inv["total"])],
+    ]
     if not is_quote and money(inv.get("amount_paid", 0)) > 0:
-        tot_rows.append(["Paid", fmt(inv.get("amount_paid", 0))])
-        tot_rows.append(["Balance Due", fmt(inv["total"] - inv.get("amount_paid", 0))])
-    totals = Table(tot_rows, colWidths=[40 * mm, 30 * mm], hAlign="RIGHT")
+        tot_rows.append(["Paid", "", "", "", fmt(inv.get("amount_paid", 0))])
+        tot_rows.append(["Balance Due", "", "", "", fmt(inv["total"] - inv.get("amount_paid", 0))])
+    totals = Table(tot_rows, colWidths=column_widths)
     totals.setStyle(TableStyle([
         ("FONTSIZE", (0, 0), (-1, -1), 9.5),
-        ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (4, 0), (4, -1), "RIGHT"),
+        ("SPAN", (0, 1), (3, 1)), ("ALIGN", (0, 1), (3, 1), "RIGHT"),
         ("LINEABOVE", (0, 2), (-1, 2), 1, rule), ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
         ("FONTSIZE", (0, 2), (-1, 2), 11),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (1, 0), (1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
     ]))
 
     # ---- Terms / banking (left) ----
@@ -1932,12 +1937,10 @@ def _invoice_pdf(entity, contact, inv, kind="invoice", as_bytes=False):
         terms_flow.append(Paragraph("<b>Notes</b>", terms_h))
         terms_flow.append(Paragraph(_ml(inv["notes"]), terms_st))
 
-    bottom = Table([[terms_flow or [Spacer(1, 1)], totals]], colWidths=[95 * mm, W - 95 * mm])
-    bottom.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                                ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
-
     elements = [header, Spacer(1, 6 * mm)]
-    elements += [party, Spacer(1, 7 * mm), tbl, Spacer(1, 7 * mm), bottom]
+    elements += [party, Spacer(1, 7 * mm), tbl, Spacer(1, 3 * mm), totals]
+    if terms_flow:
+        elements += [Spacer(1, 7 * mm), *terms_flow]
     doc.build(elements, onFirstPage=footer, onLaterPages=footer)
     buf.seek(0)
     data = buf.getvalue()
