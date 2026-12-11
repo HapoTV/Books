@@ -1,10 +1,12 @@
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import HTTPException
 
 import email_util
+import server
 
 
 def test_send_email_uses_configured_resend_sender(monkeypatch):
@@ -75,6 +77,46 @@ def test_resend_failure_is_reported_without_provider_fallback(monkeypatch):
         )
 
     assert exc.value.status_code == 502
+
+
+def test_public_document_download_uses_attachment_disposition(monkeypatch):
+    token = "a" * 64
+    record = {
+        "token": token,
+        "entity_id": "entity-1",
+        "doc_type": "invoice",
+        "doc_id": "invoice-1",
+        "doc_kind": "invoice",
+    }
+    invoice = {"id": "invoice-1", "contact_id": "contact-1"}
+    contact = {"id": "contact-1"}
+
+    class Collection:
+        def __init__(self, value):
+            self.value = value
+
+        async def find_one(self, *_args, **_kwargs):
+            return self.value
+
+    async def fetch_entity(_entity_id):
+        return {"id": "entity-1"}
+
+    monkeypatch.setattr(
+        server,
+        "db",
+        SimpleNamespace(
+            document_tokens=Collection(record),
+            invoices=Collection(invoice),
+            contacts=Collection(contact),
+        ),
+    )
+    monkeypatch.setattr(server, "_fetch_entity", fetch_entity)
+    monkeypatch.setattr(server, "_invoice_pdf", lambda *_args, **_kwargs: (b"%PDF-test", "INV-001"))
+
+    response = asyncio.run(server.public_document(token))
+
+    assert response.media_type == "application/pdf"
+    assert response.headers["content-disposition"] == 'attachment; filename="INV-001.pdf"'
 
 
 def test_email_templates_use_the_redesigned_shared_brand_and_shell():

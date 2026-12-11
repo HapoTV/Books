@@ -5430,7 +5430,7 @@ async def public_document(token: str):
     contact = await db.contacts.find_one({"id": doc["contact_id"]}, {"_id": 0})
     pdf_bytes, number = _invoice_pdf(entity, contact, doc, rec.get("doc_kind", "invoice"), as_bytes=True)
     return StreamingResponse(io.BytesIO(pdf_bytes), media_type="application/pdf",
-                             headers={"Content-Disposition": f'inline; filename="{number}.pdf"'})
+                             headers={"Content-Disposition": f'attachment; filename="{number}.pdf"'})
 
 
 @api.get("/public/entities/{entity_id}/logo")
